@@ -81,10 +81,12 @@
     },
     "Variety": {
       "title": "Variety",
-      "description": "Flower or nursery crop variety tracked across seasons.",
+      "description": "Flower or nursery crop variety tracked across seasons, organized by crop type, variety/series, and color.",
       "type": "object",
       "properties": {
         "name": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "cropType": { "type": "string", "maxLength": 80 },
+        "color": { "type": "string", "maxLength": 80 },
         "category": { "type": "string", "minLength": 1, "maxLength": 80 },
         "defaultGermPct": { "type": "number" },
         "typicalDaysToSprout": { "type": "number" },

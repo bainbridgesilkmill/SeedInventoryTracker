@@ -12,6 +12,7 @@ import {
 import {
   diffDaysBetween,
   formatNumber,
+  formatVarietyLabel,
   parsePositiveInt,
   todayIsoDate,
 } from '../lib/format';
@@ -273,7 +274,7 @@ export function GrowthLogView({
                       {log.dateSown}
                     </td>
                     <td className="py-2.5 px-4">
-                      <div className="font-medium text-[#111827]">{v?.name || 'Unknown'}</div>
+                      <div className="font-medium text-[#111827]">{formatVarietyLabel(v)}</div>
                       <div className="text-xs text-[#6B7280]">{log.trayLabel || 'No tray label'}</div>
                     </td>
                     <td className="py-2.5 px-4 text-right font-mono tabular-nums text-[#374151]">
@@ -354,7 +355,7 @@ export function GrowthLogView({
                   className="w-full h-9 px-3 text-sm border border-[#D1D5DB] rounded-md"
                 >
                   {seedLots.map((l) => {
-                    const vName = varMap.get(l.varietyId)?.name || 'Variety';
+                    const vName = formatVarietyLabel(varMap.get(l.varietyId));
                     const vndName = vndMap.get(l.vendorId)?.name || 'Vendor';
                     return (
                       <option key={l.id} value={l.id}>

@@ -145,3 +145,20 @@ export const DEFAULT_VIABILITY_BY_CATEGORY: Record<string, number> = {
   'Bedding Plant': 3,
   'Other': 2,
 };
+
+export function formatVarietyLabel(v: { cropType?: string; name: string; color?: string } | undefined | null): string {
+  if (!v) return 'Unknown Variety';
+  const parts: string[] = [];
+  const crop = (v.cropType || '').trim();
+  const name = (v.name || '').trim();
+  const color = (v.color || '').trim();
+  if (crop && crop.toLowerCase() !== name.toLowerCase()) parts.push(crop);
+  if (name) parts.push(name);
+  if (color && color.toLowerCase() !== name.toLowerCase()) parts.push(color);
+  return parts.join(' · ') || 'Unnamed Variety';
+}
+
+export function varietyDedupeKey(cropType: string | undefined, name: string, color: string | undefined): string {
+  return `${(cropType || '').trim().toLowerCase()}|${(name || '').trim().toLowerCase()}|${(color || '').trim().toLowerCase()}`;
+}
+

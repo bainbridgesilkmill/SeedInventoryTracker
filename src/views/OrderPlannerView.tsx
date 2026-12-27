@@ -17,6 +17,7 @@ import {
   formatCostPerSeed,
   formatCurrency,
   formatNumber,
+  formatVarietyLabel,
   todayIsoDate,
 } from '../lib/format';
 import { createPurchaseOrder, updateVarietyTarget } from '../lib/workspaceStore';
@@ -140,7 +141,7 @@ export function OrderPlannerView({
           status: 'planned',
           items: cart.lines.map((l) => ({
             varietyId: l.need.variety.id,
-            varietyName: l.need.variety.name,
+            varietyName: formatVarietyLabel(l.need.variety),
             quoteId: l.selection.quote.id,
             packLabel: l.selection.quote.packLabel,
             seedsPerPack: l.selection.quote.seedsPerPack,
@@ -384,7 +385,7 @@ export function OrderPlannerView({
                         <tr key={line.need.variety.id} className="hover:bg-[#F9FAFB]">
                           <td className="py-2.5 px-5">
                             <div className="font-medium text-[#111827]">
-                              {line.need.variety.name}
+                              {formatVarietyLabel(line.need.variety)}
                             </div>
                             <div className="text-xs text-[#6B7280] tabular-nums">
                               {line.need.stats.avgGermPct}% germ (
@@ -466,7 +467,7 @@ export function OrderPlannerView({
           <div className="divide-y divide-[#E5E7EB] border-t border-[#E5E7EB]">
             {optimization.unquotedVarieties.map((u) => (
               <div key={u.variety.id} className="py-2.5 flex items-center justify-between text-sm">
-                <span className="text-[#111827]">{u.variety.name}</span>
+                <span className="text-[#111827]">{formatVarietyLabel(u.variety)}</span>
                 <span className="font-mono tabular-nums text-xs text-[#6B7280]">
                   Need {formatNumber(u.netSeedsNeeded)} seeds
                 </span>
@@ -526,7 +527,9 @@ export function OrderPlannerView({
               <tbody className="divide-y divide-[#E5E7EB] text-sm">
                 {allNeeds.map((n) => (
                   <tr key={n.variety.id} className="hover:bg-[#F9FAFB]">
-                    <td className="py-2.5 px-5 font-medium text-[#111827]">{n.variety.name}</td>
+                    <td className="py-2.5 px-5 font-medium text-[#111827]">
+                      {formatVarietyLabel(n.variety)}
+                    </td>
                     <td className="py-2 px-4 text-right">
                       <input
                         type="number"

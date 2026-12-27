@@ -13,6 +13,7 @@ import {
   DEFAULT_VIABILITY_BY_CATEGORY,
   formatCostPerSeed,
   formatCurrency,
+  formatVarietyLabel,
   parseDollarsToCents,
   parsePositiveInt,
 } from '../lib/format';
@@ -48,6 +49,7 @@ export function VendorsQuotesView({
   const isOwner = role === 'owner';
   const [tab, setTab] = useState<'quotes' | 'vendors'>('quotes');
   const [search, setSearch] = useState('');
+  const [cropTypeFilter, setCropTypeFilter] = useState('all');
 
   // Vendor modal state
   const [vendorModalOpen, setVendorModalOpen] = useState(false);
@@ -63,7 +65,9 @@ export function VendorsQuotesView({
   // Variety modal state
   const [varModalOpen, setVarModalOpen] = useState(false);
   const [editingVar, setEditingVar] = useState<Variety | null>(null);
+  const [varCropType, setVarCropType] = useState('');
   const [varName, setVarName] = useState('');
+  const [varColor, setVarColor] = useState('');
   const [varCat, setVarCat] = useState(CROP_CATEGORIES[0]);
   const [varGerm, setVarGerm] = useState('85');
   const [varSprout, setVarSprout] = useState('7');
@@ -94,13 +98,30 @@ export function VendorsQuotesView({
   } | null>(null);
 
   const vendorMap = useMemo(() => new Map(vendors.map((v) => [v.id, v])), [vendors]);
+  const cropTypes = useMemo(() => {
+    const set = new Set<string>();
+    for (const v of varieties) {
+      const ct = (v.cropType || '').trim();
+      if (ct) set.add(ct);
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [varieties]);
+
   const filteredVarieties = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return varieties;
-    return varieties.filter(
-      (v) => v.name.toLowerCase().includes(q) || v.category.toLowerCase().includes(q)
-    );
-  }, [varieties, search]);
+    return varieties.filter((v) => {
+      if (cropTypeFilter !== 'all' && (v.cropType || '').trim() !== cropTypeFilter) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        (v.cropType || '').toLowerCase().includes(q) ||
+        v.name.toLowerCase().includes(q) ||
+        (v.color || '').toLowerCase().includes(q) ||
+        v.category.toLowerCase().includes(q)
+      );
+    });
+  }, [varieties, search, cropTypeFilter]);
 
   const openNewVendor = () => {
     setEditingVendor(null);
@@ -178,7 +199,9 @@ export function VendorsQuotesView({
 
   const openNewVariety = () => {
     setEditingVar(null);
+    setVarCropType('');
     setVarName('');
+    setVarColor('');
     setVarCat(CROP_CATEGORIES[0]);
     setVarGerm('85');
     setVarSprout('7');
@@ -193,7 +216,9 @@ export function VendorsQuotesView({
 
   const openEditVariety = (v: Variety) => {
     setEditingVar(v);
+    setVarCropType(v.cropType || '');
     setVarName(v.name);
+    setVarColor(v.color || '');
     setVarCat(v.category);
     setVarGerm(String(v.defaultGermPct));
     setVarSprout(String(v.typicalDaysToSprout));
@@ -220,7 +245,9 @@ export function VendorsQuotesView({
         userId,
         {
           id: editingVar?.id,
+          cropType: varCropType,
           name: varName,
+          color: varColor,
           category: varCat,
           defaultGermPct: parsePositiveInt(varGerm, 85),
           typicalDaysToSprout: parsePositiveInt(varSprout, 0),
@@ -393,13 +420,30 @@ export function VendorsQuotesView({
         </div>
 
         {tab === 'quotes' && (
-          <input
-            type="search"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Filter varieties…"
-            className="h-9 w-64 px-3 text-sm bg-white border border-[#D1D5DB] rounded-md text-[#111827] placeholder:text-[#9CA3AF]"
-          />
+          <div className="flex flex-wrap items-center gap-2">
+            {cropTypes.length > 1 && (
+              <select
+                aria-label="Filter by crop type"
+                value={cropTypeFilter}
+                onChange={(e) => setCropTypeFilter(e.target.value)}
+                className="h-9 px-2.5 text-sm bg-white border border-[#D1D5DB] rounded-md text-[#111827]"
+              >
+                <option value="all">All types</option>
+                {cropTypes.map((ct) => (
+                  <option key={ct} value={ct}>
+                    {ct}
+                  </option>
+                ))}
+              </select>
+            )}
+            <input
+              type="search"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Filter type, variety, color…"
+              className="h-9 w-64 px-3 text-sm bg-white border border-[#D1D5DB] rounded-md text-[#111827] placeholder:text-[#9CA3AF]"
+            />
+          </div>
         )}
       </div>
 
@@ -532,7 +576,9 @@ export function VendorsQuotesView({
               >
                 <div className="px-5 py-3.5 border-b border-[#E5E7EB] flex flex-wrap items-center justify-between gap-3">
                   <div>
-                    <h2 className="text-sm font-semibold text-[#111827]">{variety.name}</h2>
+                    <h2 className="text-sm font-semibold text-[#111827]">
+                      {formatVarietyLabel(variety)}
+                    </h2>
                     <p className="text-xs text-[#6B7280] mt-0.5 tabular-nums">
                       {variety.category}
                       <span className="mx-1.5">·</span>
@@ -566,7 +612,7 @@ export function VendorsQuotesView({
                       type="button"
                       onClick={() => openEditVariety(variety)}
                       className="p-1 text-[#6B7280] hover:text-[#111827] cursor-pointer"
-                      aria-label={`Edit ${variety.name}`}
+                      aria-label={`Edit ${formatVarietyLabel(variety)}`}
                     >
                       <Edit3 className="w-3.5 h-3.5" />
                     </button>
@@ -577,11 +623,11 @@ export function VendorsQuotesView({
                           setDeleteTarget({
                             type: 'variety',
                             id: variety.id,
-                            label: variety.name,
+                            label: formatVarietyLabel(variety),
                           })
                         }
                         className="p-1 text-[#6B7280] hover:text-[#DC2626] cursor-pointer"
-                        aria-label={`Delete ${variety.name}`}
+                        aria-label={`Delete ${formatVarietyLabel(variety)}`}
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
@@ -889,9 +935,35 @@ export function VendorsQuotesView({
               </button>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-xs font-medium text-[#374151] mb-1">
+                  Type / Crop
+                </label>
+                <input
+                  type="text"
+                  maxLength={80}
+                  disabled={Boolean(editingVar && !isOwner)}
+                  value={varCropType}
+                  onChange={(e) => setVarCropType(e.target.value)}
+                  placeholder="e.g., Snapdragon"
+                  className="w-full h-9 px-3 text-sm border border-[#D1D5DB] rounded-md disabled:bg-[#F9FAFB]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-[#374151] mb-1">Color</label>
+                <input
+                  type="text"
+                  maxLength={80}
+                  disabled={Boolean(editingVar && !isOwner)}
+                  value={varColor}
+                  onChange={(e) => setVarColor(e.target.value)}
+                  placeholder="e.g., Red, White, Pink"
+                  className="w-full h-9 px-3 text-sm border border-[#D1D5DB] rounded-md disabled:bg-[#F9FAFB]"
+                />
+              </div>
               <div className="sm:col-span-2">
                 <label className="block text-xs font-medium text-[#374151] mb-1">
-                  Variety name
+                  Variety / Series
                 </label>
                 <input
                   type="text"
@@ -900,7 +972,7 @@ export function VendorsQuotesView({
                   disabled={Boolean(editingVar && !isOwner)}
                   value={varName}
                   onChange={(e) => setVarName(e.target.value)}
-                  placeholder="e.g., Zinnia Benary’s Giant Salmon Rose"
+                  placeholder="e.g., Potomac, Madam Butterfly"
                   className="w-full h-9 px-3 text-sm border border-[#D1D5DB] rounded-md disabled:bg-[#F9FAFB]"
                 />
               </div>
@@ -1068,7 +1140,7 @@ export function VendorsQuotesView({
                 <option value="">Select variety…</option>
                 {varieties.map((v) => (
                   <option key={v.id} value={v.id}>
-                    {v.name}
+                    {formatVarietyLabel(v)}
                   </option>
                 ))}
               </select>

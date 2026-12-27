@@ -126,8 +126,10 @@ service cloud.firestore {
 
     function isValidVariety(data) {
       return data.keys().hasAll(['name', 'category', 'defaultGermPct', 'typicalDaysToSprout', 'typicalDaysToBloom', 'viabilityYears', 'targetPlants', 'safetyBufferPct', 'notes', 'createdBy', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['name', 'category', 'defaultGermPct', 'typicalDaysToSprout', 'typicalDaysToBloom', 'viabilityYears', 'targetPlants', 'safetyBufferPct', 'notes', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['name', 'cropType', 'color', 'category', 'defaultGermPct', 'typicalDaysToSprout', 'typicalDaysToBloom', 'viabilityYears', 'targetPlants', 'safetyBufferPct', 'notes', 'createdBy', 'createdAt', 'updatedAt'])
         && isBoundedString(data.name, 1, 160)
+        && (!('cropType' in data) || isBoundedString(data.cropType, 0, 80))
+        && (!('color' in data) || isBoundedString(data.color, 0, 80))
         && isBoundedString(data.category, 1, 80)
         && isNonNegNumber(data.defaultGermPct, 100) && data.defaultGermPct >= 1
         && isNonNegNumber(data.typicalDaysToSprout, 365)
@@ -390,7 +392,7 @@ service cloud.firestore {
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
           && (
-            (isWsOwner(workspaceId) && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'category', 'defaultGermPct', 'typicalDaysToSprout', 'typicalDaysToBloom', 'viabilityYears', 'targetPlants', 'safetyBufferPct', 'notes', 'updatedAt'])) ||
+            (isWsOwner(workspaceId) && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'cropType', 'color', 'category', 'defaultGermPct', 'typicalDaysToSprout', 'typicalDaysToBloom', 'viabilityYears', 'targetPlants', 'safetyBufferPct', 'notes', 'updatedAt'])) ||
             (isMember(workspaceId) && incoming().diff(existing()).affectedKeys().hasOnly(['targetPlants', 'notes', 'updatedAt']))
           );
         allow delete: if isVerified() && isValidId(workspaceId) && isValidId(varietyId) && isWsOwner(workspaceId);

@@ -12,7 +12,9 @@ export interface SpreadsheetMeta {
 }
 
 export type MappingField =
+  | 'cropType'
   | 'variety'
+  | 'color'
   | 'category'
   | 'vendor'
   | 'packLabel'
@@ -126,8 +128,10 @@ export async function fetchSheetValues(
 export function guessColumnMapping(headers: string[]): ColumnMapping {
   const mapping: ColumnMapping = {};
   const patterns: [MappingField, RegExp][] = [
-    ['variety', /variety|cultivar|plant|flower|crop|seed name|item|^name$/i],
-    ['category', /category|type|group|class/i],
+    ['cropType', /\b(crop|flower|plant\s*type|^type$|species|kind)\b/i],
+    ['color', /\b(color|colour|shade|hue)\b/i],
+    ['variety', /\b(variety|cultivar|series|sub\s*variety|seed\s*name|item|^name$)\b/i],
+    ['category', /\b(category|group|class|habit)\b/i],
     ['vendor', /vendor|supplier|company|source|store|from|brand/i],
     ['packLabel', /pack\s*size|packet|unit\s*size|size/i],
     ['seedsPerPack', /seeds?\s*(?:per|\/)\s*pack|seed\s*count|#\s*seeds|count|per\s*pkt/i],

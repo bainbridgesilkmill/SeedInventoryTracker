@@ -22,6 +22,7 @@ import {
   formatCurrency,
   parseDollarsToCents,
   parsePositiveInt,
+  varietyDedupeKey,
 } from '../lib/format';
 import { commitSheetImport, SheetImportRow } from '../lib/workspaceStore';
 import {
@@ -45,7 +46,9 @@ interface ImportSheetsViewProps {
 }
 
 const FIELD_META: { field: MappingField; label: string; required?: boolean; hint: string }[] = [
-  { field: 'variety', label: 'Variety / Crop', required: true, hint: 'Flower or plant name' },
+  { field: 'cropType', label: 'Type / Crop', hint: 'e.g. Snapdragon' },
+  { field: 'variety', label: 'Variety / Series', hint: 'e.g. Potomac, Madam Butterfly' },
+  { field: 'color', label: 'Color', hint: 'e.g. Red, White, Pink' },
   { field: 'vendor', label: 'Vendor / Supplier', hint: 'Optional if using tab name' },
   { field: 'price', label: 'Price Paid ($)', required: true, hint: 'Unit or pack cost' },
   { field: 'seedsPerPack', label: 'Seeds per Pack', hint: 'Exact count (optional)' },
@@ -180,7 +183,9 @@ export function ImportSheetsView({
   const dataRows = useMemo(() => rawRows.slice(headerRowIdx + 1), [rawRows, headerRowIdx]);
 
   const existingQuoteKeys = useMemo(() => {
-    const varMap = new Map(varieties.map((v) => [v.id, v.name.trim().toLowerCase()]));
+    const varMap = new Map(
+      varieties.map((v) => [v.id, varietyDedupeKey(v.cropType, v.name, v.color)])
+    );
     const vndMap = new Map(vendors.map((v) => [v.id, v.name.trim().toLowerCase()]));
     return new Set(
       quotes.map(
@@ -191,11 +196,12 @@ export function ImportSheetsView({
   }, [quotes, varieties, vendors]);
 
   const effectiveTabVendor = tabVendorName.trim();
+  const hasPlantNameMapping = mapping.variety !== undefined || mapping.cropType !== undefined;
 
   const parsedPreview = useMemo(() => {
     const hasVendor =
       vendorMode === 'tab' ? effectiveTabVendor.length > 0 : mapping.vendor !== undefined;
-    if (mapping.variety === undefined || !hasVendor || mapping.price === undefined) {
+    if (!hasPlantNameMapping || !hasVendor || mapping.price === undefined) {
       return { validRows: [] as SheetImportRow[], duplicateCount: 0, skippedCount: 0 };
     }
     const validRows: SheetImportRow[] = [];
@@ -209,7 +215,10 @@ export function ImportSheetsView({
         const idx = mapping[field];
         return idx === undefined ? '' : (row[idx] ?? '').trim();
       };
-      const varietyName = get('variety');
+      const cropType = get('cropType');
+      const rawVariety = get('variety');
+      const color = get('color');
+      const varietyName = rawVariety || cropType;
       const vendorName =
         vendorMode === 'tab' ? effectiveTabVendor : get('vendor') || effectiveTabVendor;
       const priceRaw = get('price');
@@ -234,14 +243,16 @@ export function ImportSheetsView({
       const sproutVal = parsePositiveInt(get('daysToSprout'), 0);
       const bloomVal = parsePositiveInt(get('daysToBloom'), 0);
 
-      const dupKey = `${varietyName.toLowerCase()}|${vendorName.toLowerCase()}|${seasonYear}|${seedsParsed}|${priceCents}`;
+      const dupKey = `${varietyDedupeKey(cropType, varietyName, color)}|${vendorName.toLowerCase()}|${seasonYear}|${seedsParsed}|${priceCents}`;
       if (existingQuoteKeys.has(dupKey)) {
         duplicateCount++;
         continue;
       }
 
       validRows.push({
+        cropType,
         varietyName,
+        color,
         category: get('category') || 'Cut Flower — Annual',
         vendorName,
         packLabel: packLabel || `${seedsParsed} seeds`,
@@ -258,7 +269,7 @@ export function ImportSheetsView({
       });
     }
     return { validRows, duplicateCount, skippedCount };
-  }, [dataRows, mapping, vendorMode, effectiveTabVendor, defaultYear, defaultSeeds, existingQuoteKeys]);
+  }, [dataRows, mapping, hasPlantNameMapping, vendorMode, effectiveTabVendor, defaultYear, defaultSeeds, existingQuoteKeys]);
 
   const handleCommit = async () => {
     if (!meta || parsedPreview.validRows.length === 0) return;
@@ -291,7 +302,7 @@ export function ImportSheetsView({
   const hasVendorSource =
     vendorMode === 'tab' ? effectiveTabVendor.length > 0 : mapping.vendor !== undefined;
   const hasRequiredMappings =
-    mapping.variety !== undefined && hasVendorSource && mapping.price !== undefined;
+    hasPlantNameMapping && hasVendorSource && mapping.price !== undefined;
 
   return (
     <div className="space-y-6 max-w-6xl">
@@ -515,7 +526,10 @@ export function ImportSheetsView({
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                   {FIELD_META.filter(({ field }) => !(field === 'vendor' && vendorMode === 'tab')).map(
                     ({ field, label, required, hint }) => {
-                      const isReq = required || (field === 'vendor' && vendorMode === 'column');
+                      const isReq =
+                        required ||
+                        (field === 'vendor' && vendorMode === 'column') ||
+                        (!hasPlantNameMapping && (field === 'cropType' || field === 'variety'));
                       return (
                         <div key={field}>
                           <label className="block text-xs font-medium text-[#374151] mb-1">
@@ -620,10 +634,11 @@ export function ImportSheetsView({
 
           {!hasRequiredMappings ? (
             <p className="px-6 py-8 text-sm text-[#6B7280]">
-              Map <strong>Variety / Crop</strong> and <strong>Price Paid ($)</strong>
+              Map <strong>Type / Crop</strong> or <strong>Variety / Series</strong>, plus{' '}
+              <strong>Price Paid ($)</strong>
               {vendorMode === 'column' ? (
                 <>
-                  , plus <strong>Vendor / Supplier</strong>
+                  , and <strong>Vendor / Supplier</strong>
                 </>
               ) : (
                 <>
@@ -641,7 +656,9 @@ export function ImportSheetsView({
               <table className="w-full text-left border-collapse">
                 <thead>
                   <tr className="border-b border-[#E5E7EB] bg-[#F9FAFB] text-xs font-medium text-[#4B5563]">
+                    <th className="py-2.5 px-4">Type</th>
                     <th className="py-2.5 px-4">Variety</th>
+                    <th className="py-2.5 px-4">Color</th>
                     <th className="py-2.5 px-4">Vendor</th>
                     <th className="py-2.5 px-4">Pack</th>
                     <th className="py-2.5 px-4 text-right">Seeds</th>
@@ -654,7 +671,9 @@ export function ImportSheetsView({
                 <tbody className="divide-y divide-[#E5E7EB] text-sm">
                   {parsedPreview.validRows.slice(0, 40).map((r, i) => (
                     <tr key={i} className="hover:bg-[#F9FAFB]">
+                      <td className="py-2.5 px-4 text-[#374151]">{r.cropType || '—'}</td>
                       <td className="py-2.5 px-4 font-medium text-[#111827]">{r.varietyName}</td>
+                      <td className="py-2.5 px-4 text-[#4B5563]">{r.color || '—'}</td>
                       <td className="py-2.5 px-4 text-[#4B5563]">{r.vendorName}</td>
                       <td className="py-2.5 px-4 text-[#4B5563]">{r.packLabel}</td>
                       <td className="py-2.5 px-4 text-right font-mono tabular-nums text-[#374151]">

@@ -12,6 +12,8 @@ export const LIMITS = {
   vendorName: 120,
   website: 300,
   varietyName: 160,
+  cropType: 80,
+  color: 80,
   category: 80,
   packLabel: 80,
   source: 120,
@@ -91,6 +93,8 @@ export interface Vendor {
 export interface Variety {
   id: string;
   name: string;
+  cropType?: string;
+  color?: string;
   category: string;
   defaultGermPct: number;
   typicalDaysToSprout: number;

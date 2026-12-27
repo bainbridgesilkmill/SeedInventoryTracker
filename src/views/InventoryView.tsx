@@ -14,6 +14,7 @@ import {
   formatCostPerSeed,
   formatCurrency,
   formatNumber,
+  formatVarietyLabel,
   parseDollarsToCents,
   parsePositiveInt,
   todayIsoDate,
@@ -90,10 +91,15 @@ export function InventoryView({
     return seedLots.filter((lot) => {
       if (filter !== 'all' && lot.status !== filter) return false;
       if (!q) return true;
-      const vName = varMap.get(lot.varietyId)?.name.toLowerCase() || '';
+      const v = varMap.get(lot.varietyId);
+      const vCrop = (v?.cropType || '').toLowerCase();
+      const vName = v?.name.toLowerCase() || '';
+      const vColor = (v?.color || '').toLowerCase();
       const vndName = vndMap.get(lot.vendorId)?.name.toLowerCase() || '';
       return (
+        vCrop.includes(q) ||
         vName.includes(q) ||
+        vColor.includes(q) ||
         vndName.includes(q) ||
         lot.lotCode.toLowerCase().includes(q) ||
         lot.storageLocation.toLowerCase().includes(q)
@@ -182,7 +188,9 @@ export function InventoryView({
     downloadCsv(
       `seedledger-inventory-${todayIsoDate()}.csv`,
       [
+        'Crop Type',
         'Variety',
+        'Color',
         'Vendor',
         'Lot Code',
         'Season',
@@ -200,7 +208,9 @@ export function InventoryView({
         const v = varMap.get(lot.varietyId);
         const st = statsMap.get(lot.varietyId);
         return [
+          v?.cropType || '',
           v?.name || '',
+          v?.color || '',
           vndMap.get(lot.vendorId)?.name || '',
           lot.lotCode,
           lot.seasonYear,
@@ -295,7 +305,7 @@ export function InventoryView({
           type="search"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
-          placeholder="Search variety, vendor, lot…"
+          placeholder="Search type, variety, color, lot…"
           className="h-9 w-64 px-3 text-sm bg-white border border-[#D1D5DB] rounded-md text-[#111827] placeholder:text-[#9CA3AF]"
         />
       </div>
@@ -338,7 +348,7 @@ export function InventoryView({
                   <tr key={lot.id} className="hover:bg-[#F9FAFB]">
                     <td className="py-2.5 px-4">
                       <div className="font-medium text-[#111827]">
-                        {v?.name || 'Unknown Variety'}
+                        {formatVarietyLabel(v)}
                       </div>
                       <div className="text-xs text-[#6B7280]">
                         {lot.storageLocation || '—'} · {lot.seasonYear}
@@ -443,7 +453,7 @@ export function InventoryView({
                 >
                   {varieties.map((v) => (
                     <option key={v.id} value={v.id}>
-                      {v.name}
+                      {formatVarietyLabel(v)}
                     </option>
                   ))}
                 </select>
@@ -609,7 +619,7 @@ export function InventoryView({
         open={Boolean(deleteTarget)}
         title="Delete seed lot?"
         description={`Remove lot ${deleteTarget?.lotCode || ''} (${
-          deleteTarget ? varMap.get(deleteTarget.varietyId)?.name || '' : ''
+          deleteTarget ? formatVarietyLabel(varMap.get(deleteTarget.varietyId)) : ''
         }) from inventory? This cannot be undone.`}
         confirmLabel="Delete"
         destructive
