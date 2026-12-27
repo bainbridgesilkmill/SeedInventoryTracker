@@ -46,7 +46,7 @@ interface ImportSheetsViewProps {
 
 const FIELD_META: { field: MappingField; label: string; required?: boolean; hint: string }[] = [
   { field: 'variety', label: 'Variety / Crop', required: true, hint: 'Flower or plant name' },
-  { field: 'vendor', label: 'Vendor / Supplier', required: true, hint: 'Company bought from' },
+  { field: 'vendor', label: 'Vendor / Supplier', hint: 'Optional if using tab name' },
   { field: 'price', label: 'Price Paid ($)', required: true, hint: 'Unit or pack cost' },
   { field: 'seedsPerPack', label: 'Seeds per Pack', hint: 'Exact count (optional)' },
   { field: 'packLabel', label: 'Pack Size Label', hint: 'e.g. 500 seeds, 1/4 oz' },
@@ -79,6 +79,8 @@ export function ImportSheetsView({
   const [rawRows, setRawRows] = useState<string[][]>([]);
   const [headerRowIdx, setHeaderRowIdx] = useState(0);
   const [mapping, setMapping] = useState<ColumnMapping>({});
+  const [vendorMode, setVendorMode] = useState<'column' | 'tab'>('tab');
+  const [tabVendorName, setTabVendorName] = useState('');
   const [defaultYear, setDefaultYear] = useState(String(new Date().getFullYear() - 1));
   const [defaultSeeds, setDefaultSeeds] = useState('100');
   const [createLots, setCreateLots] = useState(true);
@@ -111,9 +113,14 @@ export function ImportSheetsView({
     try {
       const loaded = await fetchSpreadsheetMeta(id, token);
       setMeta(loaded);
+      const titleYr = loaded.title.match(/\b(20\d{2})\b/);
+      if (titleYr) {
+        setDefaultYear(titleYr[1]);
+      }
       if (loaded.tabs.length > 0) {
         const firstTab = loaded.tabs[0].title;
         setSelectedTab(firstTab);
+        setTabVendorName(firstTab.trim());
         await loadTabRows(id, firstTab, token);
       } else {
         setError('This spreadsheet does not contain any tabs.');
@@ -136,12 +143,17 @@ export function ImportSheetsView({
     try {
       const values = await fetchSheetValues(spreadsheetId, tabTitle, token);
       setRawRows(values);
+      setTabVendorName(tabTitle.trim());
       if (values.length > 0) {
         const detected = detectHeaderRowIndex(values);
+        const guessed = guessColumnMapping(values[detected] || []);
         setHeaderRowIdx(detected);
-        setMapping(guessColumnMapping(values[detected] || []));
+        setMapping(guessed);
+        // Automatically use the tab name when no Vendor column is detected in the sheet.
+        setVendorMode(guessed.vendor !== undefined ? 'column' : 'tab');
       } else {
         setMapping({});
+        setVendorMode('tab');
       }
     } catch (err) {
       if (err instanceof SheetsAuthError) {
@@ -178,8 +190,12 @@ export function ImportSheetsView({
     );
   }, [quotes, varieties, vendors]);
 
+  const effectiveTabVendor = tabVendorName.trim();
+
   const parsedPreview = useMemo(() => {
-    if (mapping.variety === undefined || mapping.vendor === undefined || mapping.price === undefined) {
+    const hasVendor =
+      vendorMode === 'tab' ? effectiveTabVendor.length > 0 : mapping.vendor !== undefined;
+    if (mapping.variety === undefined || !hasVendor || mapping.price === undefined) {
       return { validRows: [] as SheetImportRow[], duplicateCount: 0, skippedCount: 0 };
     }
     const validRows: SheetImportRow[] = [];
@@ -194,7 +210,8 @@ export function ImportSheetsView({
         return idx === undefined ? '' : (row[idx] ?? '').trim();
       };
       const varietyName = get('variety');
-      const vendorName = get('vendor');
+      const vendorName =
+        vendorMode === 'tab' ? effectiveTabVendor : get('vendor') || effectiveTabVendor;
       const priceRaw = get('price');
       if (!varietyName || !vendorName || !priceRaw) {
         if (row.some((c) => c.trim().length > 0)) skippedCount++;
@@ -241,7 +258,7 @@ export function ImportSheetsView({
       });
     }
     return { validRows, duplicateCount, skippedCount };
-  }, [dataRows, mapping, defaultYear, defaultSeeds, existingQuoteKeys]);
+  }, [dataRows, mapping, vendorMode, effectiveTabVendor, defaultYear, defaultSeeds, existingQuoteKeys]);
 
   const handleCommit = async () => {
     if (!meta || parsedPreview.validRows.length === 0) return;
@@ -259,9 +276,9 @@ export function ImportSheetsView({
         createInventoryLots: createLots,
       });
       setResultMsg(
-        `Imported ${summary.ordersAdded} order(s), ${summary.quotesAdded} quote(s), ${summary.vendorsAdded} new vendor(s), ${summary.varietiesAdded} new variety(ies)${
+        `Imported from "${selectedTab}": ${summary.ordersAdded} order(s), ${summary.quotesAdded} quote(s), ${summary.vendorsAdded} new vendor(s), ${summary.varietiesAdded} new variety(ies)${
           summary.lotsAdded > 0 ? `, and ${summary.lotsAdded} seed lot(s)` : ''
-        }.`
+        }. Switch to the next tab above to import another vendor.`
       );
       await onImported();
     } catch (err) {
@@ -271,8 +288,10 @@ export function ImportSheetsView({
     }
   };
 
+  const hasVendorSource =
+    vendorMode === 'tab' ? effectiveTabVendor.length > 0 : mapping.vendor !== undefined;
   const hasRequiredMappings =
-    mapping.variety !== undefined && mapping.vendor !== undefined && mapping.price !== undefined;
+    mapping.variety !== undefined && hasVendorSource && mapping.price !== undefined;
 
   return (
     <div className="space-y-6 max-w-6xl">
@@ -409,8 +428,10 @@ export function ImportSheetsView({
                   value={headerRowIdx}
                   onChange={(e) => {
                     const idx = Number.parseInt(e.target.value, 10);
+                    const guessed = guessColumnMapping(rawRows[idx] || []);
                     setHeaderRowIdx(idx);
-                    setMapping(guessColumnMapping(rawRows[idx] || []));
+                    setMapping(guessed);
+                    setVendorMode(guessed.vendor !== undefined ? 'column' : 'tab');
                   }}
                   className="h-9 px-3 text-sm font-mono bg-white border border-[#D1D5DB] rounded-md text-[#111827]"
                 >
@@ -435,39 +456,96 @@ export function ImportSheetsView({
             </p>
           ) : (
             <>
+              <div className="flex flex-wrap items-end justify-between gap-4 pb-4 border-b border-[#E5E7EB]">
+                <div className="space-y-1.5">
+                  <span className="block text-xs font-medium text-[#374151]">
+                    Vendor source for this tab
+                  </span>
+                  <div className="inline-flex items-center gap-1 p-1 bg-[#EAECEF] rounded-md">
+                    <button
+                      type="button"
+                      onClick={() => setVendorMode('tab')}
+                      className={`px-3 py-1 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
+                        vendorMode === 'tab'
+                          ? 'bg-white text-[#111827] shadow-xs'
+                          : 'text-[#4B5563] hover:text-[#111827]'
+                      }`}
+                    >
+                      Use tab name
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setVendorMode('column')}
+                      className={`px-3 py-1 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
+                        vendorMode === 'column'
+                          ? 'bg-white text-[#111827] shadow-xs'
+                          : 'text-[#4B5563] hover:text-[#111827]'
+                      }`}
+                    >
+                      Column in sheet
+                    </button>
+                  </div>
+                </div>
+
+                {vendorMode === 'tab' && (
+                  <div className="flex-1 min-w-[220px] max-w-sm">
+                    <label
+                      htmlFor="tab-vendor-name"
+                      className="block text-xs font-medium text-[#374151] mb-1"
+                    >
+                      Vendor name for this tab
+                    </label>
+                    <input
+                      id="tab-vendor-name"
+                      type="text"
+                      maxLength={120}
+                      value={tabVendorName}
+                      onChange={(e) => setTabVendorName(e.target.value)}
+                      placeholder="e.g., Johnny's Selected Seeds"
+                      className="w-full h-9 px-3 text-sm bg-white border border-[#D1D5DB] rounded-md text-[#111827]"
+                    />
+                  </div>
+                )}
+              </div>
+
               <div>
                 <h3 className="text-sm font-semibold text-[#111827] mb-3">
                   Map spreadsheet columns
                 </h3>
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                  {FIELD_META.map(({ field, label, required, hint }) => (
-                    <div key={field}>
-                      <label className="block text-xs font-medium text-[#374151] mb-1">
-                        {label}
-                        {required && <span className="text-[#DC2626] ml-0.5">*</span>}
-                      </label>
-                      <select
-                        value={mapping[field] === undefined ? '' : String(mapping[field])}
-                        onChange={(e) => {
-                          const val = e.target.value;
-                          setMapping((prev) => {
-                            const next = { ...prev };
-                            if (val === '') delete next[field];
-                            else next[field] = Number.parseInt(val, 10);
-                            return next;
-                          });
-                        }}
-                        className="w-full h-9 px-2.5 text-sm bg-white border border-[#D1D5DB] rounded-md text-[#111827]"
-                      >
-                        <option value="">Not mapped ({hint})</option>
-                        {headers.map((h, i) => (
-                          <option key={i} value={i}>
-                            {h || `Column ${i + 1}`}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  ))}
+                  {FIELD_META.filter(({ field }) => !(field === 'vendor' && vendorMode === 'tab')).map(
+                    ({ field, label, required, hint }) => {
+                      const isReq = required || (field === 'vendor' && vendorMode === 'column');
+                      return (
+                        <div key={field}>
+                          <label className="block text-xs font-medium text-[#374151] mb-1">
+                            {label}
+                            {isReq && <span className="text-[#DC2626] ml-0.5">*</span>}
+                          </label>
+                          <select
+                            value={mapping[field] === undefined ? '' : String(mapping[field])}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setMapping((prev) => {
+                                const next = { ...prev };
+                                if (val === '') delete next[field];
+                                else next[field] = Number.parseInt(val, 10);
+                                return next;
+                              });
+                            }}
+                            className="w-full h-9 px-2.5 text-sm bg-white border border-[#D1D5DB] rounded-md text-[#111827]"
+                          >
+                            <option value="">Not mapped ({hint})</option>
+                            {headers.map((h, i) => (
+                              <option key={i} value={i}>
+                                {h || `Column ${i + 1}`}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      );
+                    }
+                  )}
                 </div>
               </div>
 
@@ -542,9 +620,17 @@ export function ImportSheetsView({
 
           {!hasRequiredMappings ? (
             <p className="px-6 py-8 text-sm text-[#6B7280]">
-              Map the required columns (<strong>Variety / Crop</strong>,{' '}
-              <strong>Vendor / Supplier</strong>, and <strong>Price Paid ($)</strong>) to preview
-              rows.
+              Map <strong>Variety / Crop</strong> and <strong>Price Paid ($)</strong>
+              {vendorMode === 'column' ? (
+                <>
+                  , plus <strong>Vendor / Supplier</strong>
+                </>
+              ) : (
+                <>
+                  , and enter a <strong>Vendor name for this tab</strong>
+                </>
+              )}{' '}
+              to preview rows.
             </p>
           ) : parsedPreview.validRows.length === 0 ? (
             <p className="px-6 py-8 text-sm text-[#6B7280]">
