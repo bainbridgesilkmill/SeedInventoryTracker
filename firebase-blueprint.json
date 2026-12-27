@@ -1,0 +1,235 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private pointer linking an authenticated user to their active nursery workspace.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "minLength": 3, "maxLength": 254 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "workspaceId", "displayName", "email", "updatedAt"]
+    },
+    "Workspace": {
+      "title": "Workspace",
+      "description": "Shared garden nursery and cut flower workspace settings.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "defaultSeason": { "type": "number" },
+        "defaultBufferPct": { "type": "number" },
+        "minSplitSavingsCents": { "type": "number" },
+        "overbuyRatioThreshold": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "ownerId", "defaultSeason", "defaultBufferPct", "minSplitSavingsCents", "overbuyRatioThreshold", "createdAt", "updatedAt"]
+    },
+    "WorkspaceMember": {
+      "title": "WorkspaceMember",
+      "description": "Member of a nursery workspace with Owner or Staff role.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "minLength": 3, "maxLength": 254 },
+        "role": { "type": "string", "enum": ["owner", "staff"] },
+        "inviteId": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "joinedAt": { "type": "string", "format": "date-time" },
+        "addedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" }
+      },
+      "required": ["uid", "workspaceId", "displayName", "email", "role", "joinedAt", "addedBy"]
+    },
+    "WorkspaceInvite": {
+      "title": "WorkspaceInvite",
+      "description": "Owner-issued email invitation granting Staff or Owner access to a nursery workspace.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workspaceName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "minLength": 3, "maxLength": 254 },
+        "role": { "type": "string", "enum": ["owner", "staff"] },
+        "status": { "type": "string", "enum": ["pending", "accepted", "revoked"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "workspaceName", "ownerId", "email", "role", "status", "createdAt", "updatedAt"]
+    },
+    "Vendor": {
+      "title": "Vendor",
+      "description": "Seed supplier with flat, tiered, and free-shipping rules.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "website": { "type": "string", "maxLength": 300 },
+        "flatShippingCents": { "type": "number" },
+        "freeShippingMinCents": { "type": "number" },
+        "tiers": { "type": "array", "description": "Up to 12 subtotal shipping brackets." },
+        "leadTimeDays": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "flatShippingCents", "freeShippingMinCents", "tiers", "leadTimeDays", "notes", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Variety": {
+      "title": "Variety",
+      "description": "Flower or nursery crop variety tracked across seasons.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "defaultGermPct": { "type": "number" },
+        "typicalDaysToSprout": { "type": "number" },
+        "typicalDaysToBloom": { "type": "number" },
+        "viabilityYears": { "type": "number" },
+        "targetPlants": { "type": "number" },
+        "safetyBufferPct": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "category", "defaultGermPct", "typicalDaysToSprout", "typicalDaysToBloom", "viabilityYears", "targetPlants", "safetyBufferPct", "notes", "createdBy", "createdAt", "updatedAt"]
+    },
+    "VendorQuote": {
+      "title": "VendorQuote",
+      "description": "Candidate packet size and price quote from a vendor for a variety.",
+      "type": "object",
+      "properties": {
+        "varietyId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "vendorId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "packLabel": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "seedsPerPack": { "type": "number" },
+        "priceCents": { "type": "number" },
+        "seasonYear": { "type": "number" },
+        "inStock": { "type": "boolean" },
+        "source": { "type": "string", "maxLength": 120 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["varietyId", "vendorId", "packLabel", "seedsPerPack", "priceCents", "seasonYear", "inStock", "source", "createdBy", "createdAt", "updatedAt"]
+    },
+    "SeedLot": {
+      "title": "SeedLot",
+      "description": "Purchased seed lot tracked in nursery inventory with leftover count and viability year.",
+      "type": "object",
+      "properties": {
+        "varietyId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "vendorId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "orderId": { "type": "string", "maxLength": 128 },
+        "lotCode": { "type": "string", "maxLength": 80 },
+        "purchaseDate": { "type": "string", "maxLength": 20 },
+        "seasonYear": { "type": "number" },
+        "originalSeeds": { "type": "number" },
+        "leftoverSeeds": { "type": "number" },
+        "packCostCents": { "type": "number" },
+        "allocatedShippingCents": { "type": "number" },
+        "costPerSeedCents": { "type": "number" },
+        "viabilityYear": { "type": "number" },
+        "status": { "type": "string", "enum": ["active", "low", "expiring", "expired", "empty"] },
+        "storageLocation": { "type": "string", "maxLength": 120 },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["varietyId", "vendorId", "lotCode", "purchaseDate", "seasonYear", "originalSeeds", "leftoverSeeds", "packCostCents", "allocatedShippingCents", "costPerSeedCents", "viabilityYear", "status", "storageLocation", "notes", "createdBy", "createdAt", "updatedAt"]
+    },
+    "PurchaseOrder": {
+      "title": "PurchaseOrder",
+      "description": "Seasonal seed order tracking vendor, line items, shipping paid, and status.",
+      "type": "object",
+      "properties": {
+        "vendorId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "vendorName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "seasonYear": { "type": "number" },
+        "orderDate": { "type": "string", "maxLength": 20 },
+        "status": { "type": "string", "enum": ["planned", "ordered", "received", "cancelled"] },
+        "items": { "type": "array", "description": "Up to 100 line items per purchase order." },
+        "subtotalCents": { "type": "number" },
+        "shippingCents": { "type": "number" },
+        "taxCents": { "type": "number" },
+        "totalCents": { "type": "number" },
+        "invoiceRef": { "type": "string", "maxLength": 120 },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["vendorId", "vendorName", "seasonYear", "orderDate", "status", "items", "subtotalCents", "shippingCents", "taxCents", "totalCents", "invoiceRef", "notes", "createdBy", "createdAt", "updatedAt"]
+    },
+    "GrowthLog": {
+      "title": "GrowthLog",
+      "description": "Sowing, germination, sprout time, and bloom/harvest tracking entry.",
+      "type": "object",
+      "properties": {
+        "seedLotId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "varietyId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "trayLabel": { "type": "string", "maxLength": 80 },
+        "dateSown": { "type": "string", "minLength": 1, "maxLength": 20 },
+        "seedsSown": { "type": "number" },
+        "seedsSprouted": { "type": "number" },
+        "germPct": { "type": "number" },
+        "daysToSprout": { "type": "number" },
+        "daysToBloom": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "loggedByName": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["seedLotId", "varietyId", "trayLabel", "dateSown", "seedsSown", "seedsSprouted", "germPct", "daysToSprout", "daysToBloom", "notes", "createdBy", "loggedByName", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profile linking authenticated UID to active workspace."
+    },
+    "/invites/{inviteId}": {
+      "schema": { "$ref": "#/entities/WorkspaceInvite" },
+      "description": "Top-level owner-managed invites queried by verified email or workspace ownerId."
+    },
+    "/workspaces/{workspaceId}": {
+      "schema": { "$ref": "#/entities/Workspace" },
+      "description": "Shared nursery workspace settings document."
+    },
+    "/workspaces/{workspaceId}/members/{memberUid}": {
+      "schema": { "$ref": "#/entities/WorkspaceMember" },
+      "description": "RBAC membership records defining Owner and Staff roles."
+    },
+    "/workspaces/{workspaceId}/vendors/{vendorId}": {
+      "schema": { "$ref": "#/entities/Vendor" },
+      "description": "Supplier records and shipping rules."
+    },
+    "/workspaces/{workspaceId}/varieties/{varietyId}": {
+      "schema": { "$ref": "#/entities/Variety" },
+      "description": "Crop and cut flower varieties with germination and bloom defaults."
+    },
+    "/workspaces/{workspaceId}/vendorQuotes/{quoteId}": {
+      "schema": { "$ref": "#/entities/VendorQuote" },
+      "description": "Candidate packet pricing quotes per vendor and variety."
+    },
+    "/workspaces/{workspaceId}/seedLots/{lotId}": {
+      "schema": { "$ref": "#/entities/SeedLot" },
+      "description": "Purchased seed inventory lots with leftover counts and viability years."
+    },
+    "/workspaces/{workspaceId}/purchaseOrders/{orderId}": {
+      "schema": { "$ref": "#/entities/PurchaseOrder" },
+      "description": "Seasonal purchase orders and landed costs."
+    },
+    "/workspaces/{workspaceId}/growthLogs/{logId}": {
+      "schema": { "$ref": "#/entities/GrowthLog" },
+      "description": "Germination, days-to-sprout, and days-to-bloom logs."
+    }
+  }
+}

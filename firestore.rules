@@ -1,0 +1,505 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Safety Net — default deny everything.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Global Helpers
+    // -------------------------------------------------------------------------
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function authEmail() {
+      return request.auth.token.email.lower();
+    }
+
+    function isMember(wsId) {
+      return isVerified() && exists(/databases/$(database)/documents/workspaces/$(wsId)/members/$(request.auth.uid));
+    }
+
+    function isWsOwner(wsId) {
+      return isVerified()
+        && exists(/databases/$(database)/documents/workspaces/$(wsId)/members/$(request.auth.uid))
+        && get(/databases/$(database)/documents/workspaces/$(wsId)/members/$(request.auth.uid)).data.role == 'owner';
+    }
+
+    function isNonNegNumber(val, maxVal) {
+      return (val is int || val is float) && val >= 0 && val <= maxVal;
+    }
+
+    function isBoundedString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    // -------------------------------------------------------------------------
+    // Entity Validation Blueprints (no existing()/diff() inside!)
+    // -------------------------------------------------------------------------
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'workspaceId', 'displayName', 'email', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'workspaceId', 'displayName', 'email', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && isValidId(data.workspaceId)
+        && isBoundedString(data.displayName, 1, 120)
+        && isBoundedString(data.email, 3, 254)
+        && data.email == authEmail()
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWorkspace(data) {
+      return data.keys().hasAll(['name', 'ownerId', 'defaultSeason', 'defaultBufferPct', 'minSplitSavingsCents', 'overbuyRatioThreshold', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['name', 'ownerId', 'defaultSeason', 'defaultBufferPct', 'minSplitSavingsCents', 'overbuyRatioThreshold', 'createdAt', 'updatedAt'])
+        && isBoundedString(data.name, 1, 120)
+        && isValidId(data.ownerId)
+        && isNonNegNumber(data.defaultSeason, 2100) && data.defaultSeason >= 2020
+        && isNonNegNumber(data.defaultBufferPct, 100)
+        && isNonNegNumber(data.minSplitSavingsCents, 100000)
+        && isNonNegNumber(data.overbuyRatioThreshold, 20) && data.overbuyRatioThreshold >= 1
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMember(data) {
+      return data.keys().hasAll(['uid', 'workspaceId', 'displayName', 'email', 'role', 'inviteId', 'joinedAt', 'addedBy'])
+        && data.keys().hasOnly(['uid', 'workspaceId', 'displayName', 'email', 'role', 'inviteId', 'joinedAt', 'addedBy'])
+        && isValidId(data.uid)
+        && isValidId(data.workspaceId)
+        && isBoundedString(data.displayName, 1, 120)
+        && isBoundedString(data.email, 3, 254)
+        && data.role in ['owner', 'staff']
+        && isBoundedString(data.inviteId, 0, 128)
+        && data.joinedAt is timestamp
+        && isValidId(data.addedBy);
+    }
+
+    function isValidInvite(data) {
+      return data.keys().hasAll(['workspaceId', 'workspaceName', 'ownerId', 'email', 'role', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['workspaceId', 'workspaceName', 'ownerId', 'email', 'role', 'status', 'createdAt', 'updatedAt'])
+        && isValidId(data.workspaceId)
+        && isBoundedString(data.workspaceName, 1, 120)
+        && isValidId(data.ownerId)
+        && isBoundedString(data.email, 3, 254)
+        && data.email == data.email.lower()
+        && data.role in ['owner', 'staff']
+        && data.status in ['pending', 'accepted', 'revoked']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidVendor(data) {
+      return data.keys().hasAll(['name', 'website', 'flatShippingCents', 'freeShippingMinCents', 'tiers', 'leadTimeDays', 'notes', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['name', 'website', 'flatShippingCents', 'freeShippingMinCents', 'tiers', 'leadTimeDays', 'notes', 'createdBy', 'createdAt', 'updatedAt'])
+        && isBoundedString(data.name, 1, 120)
+        && isBoundedString(data.website, 0, 300)
+        && isNonNegNumber(data.flatShippingCents, 500000)
+        && isNonNegNumber(data.freeShippingMinCents, 5000000)
+        && data.tiers is list
+        && data.tiers.size() <= 12
+        && (data.tiers.size() == 0 || data.tiers[0] is map)
+        && isNonNegNumber(data.leadTimeDays, 365)
+        && isBoundedString(data.notes, 0, 1000)
+        && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidVariety(data) {
+      return data.keys().hasAll(['name', 'category', 'defaultGermPct', 'typicalDaysToSprout', 'typicalDaysToBloom', 'viabilityYears', 'targetPlants', 'safetyBufferPct', 'notes', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['name', 'category', 'defaultGermPct', 'typicalDaysToSprout', 'typicalDaysToBloom', 'viabilityYears', 'targetPlants', 'safetyBufferPct', 'notes', 'createdBy', 'createdAt', 'updatedAt'])
+        && isBoundedString(data.name, 1, 160)
+        && isBoundedString(data.category, 1, 80)
+        && isNonNegNumber(data.defaultGermPct, 100) && data.defaultGermPct >= 1
+        && isNonNegNumber(data.typicalDaysToSprout, 365)
+        && isNonNegNumber(data.typicalDaysToBloom, 730)
+        && isNonNegNumber(data.viabilityYears, 15) && data.viabilityYears >= 1
+        && isNonNegNumber(data.targetPlants, 1000000)
+        && isNonNegNumber(data.safetyBufferPct, 100)
+        && isBoundedString(data.notes, 0, 1000)
+        && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidVendorQuote(data) {
+      return data.keys().hasAll(['varietyId', 'vendorId', 'packLabel', 'seedsPerPack', 'priceCents', 'seasonYear', 'inStock', 'source', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['varietyId', 'vendorId', 'packLabel', 'seedsPerPack', 'priceCents', 'seasonYear', 'inStock', 'source', 'createdBy', 'createdAt', 'updatedAt'])
+        && isValidId(data.varietyId)
+        && isValidId(data.vendorId)
+        && isBoundedString(data.packLabel, 1, 80)
+        && isNonNegNumber(data.seedsPerPack, 10000000) && data.seedsPerPack >= 1
+        && isNonNegNumber(data.priceCents, 10000000)
+        && isNonNegNumber(data.seasonYear, 2100) && data.seasonYear >= 2000
+        && data.inStock is bool
+        && isBoundedString(data.source, 0, 120)
+        && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSeedLot(data) {
+      return data.keys().hasAll(['varietyId', 'vendorId', 'orderId', 'lotCode', 'purchaseDate', 'seasonYear', 'originalSeeds', 'leftoverSeeds', 'packCostCents', 'allocatedShippingCents', 'costPerSeedCents', 'viabilityYear', 'status', 'storageLocation', 'notes', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['varietyId', 'vendorId', 'orderId', 'lotCode', 'purchaseDate', 'seasonYear', 'originalSeeds', 'leftoverSeeds', 'packCostCents', 'allocatedShippingCents', 'costPerSeedCents', 'viabilityYear', 'status', 'storageLocation', 'notes', 'createdBy', 'createdAt', 'updatedAt'])
+        && isValidId(data.varietyId)
+        && isValidId(data.vendorId)
+        && isBoundedString(data.orderId, 0, 128)
+        && isBoundedString(data.lotCode, 0, 80)
+        && isBoundedString(data.purchaseDate, 0, 20)
+        && isNonNegNumber(data.seasonYear, 2100) && data.seasonYear >= 2000
+        && isNonNegNumber(data.originalSeeds, 10000000)
+        && isNonNegNumber(data.leftoverSeeds, 10000000)
+        && isNonNegNumber(data.packCostCents, 10000000)
+        && isNonNegNumber(data.allocatedShippingCents, 5000000)
+        && isNonNegNumber(data.costPerSeedCents, 1000000)
+        && isNonNegNumber(data.viabilityYear, 2120) && data.viabilityYear >= 2000
+        && data.status in ['active', 'low', 'expiring', 'expired', 'empty']
+        && isBoundedString(data.storageLocation, 0, 120)
+        && isBoundedString(data.notes, 0, 1000)
+        && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPurchaseOrder(data) {
+      return data.keys().hasAll(['vendorId', 'vendorName', 'seasonYear', 'orderDate', 'status', 'items', 'subtotalCents', 'shippingCents', 'taxCents', 'totalCents', 'invoiceRef', 'notes', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['vendorId', 'vendorName', 'seasonYear', 'orderDate', 'status', 'items', 'subtotalCents', 'shippingCents', 'taxCents', 'totalCents', 'invoiceRef', 'notes', 'createdBy', 'createdAt', 'updatedAt'])
+        && isValidId(data.vendorId)
+        && isBoundedString(data.vendorName, 1, 120)
+        && isNonNegNumber(data.seasonYear, 2100) && data.seasonYear >= 2000
+        && isBoundedString(data.orderDate, 0, 20)
+        && data.status in ['planned', 'ordered', 'received', 'cancelled']
+        && data.items is list
+        && data.items.size() <= 100
+        && (data.items.size() == 0 || data.items[0] is map)
+        && isNonNegNumber(data.subtotalCents, 100000000)
+        && isNonNegNumber(data.shippingCents, 5000000)
+        && isNonNegNumber(data.taxCents, 10000000)
+        && isNonNegNumber(data.totalCents, 120000000)
+        && isBoundedString(data.invoiceRef, 0, 120)
+        && isBoundedString(data.notes, 0, 1000)
+        && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidGrowthLog(data) {
+      return data.keys().hasAll(['seedLotId', 'varietyId', 'trayLabel', 'dateSown', 'seedsSown', 'seedsSprouted', 'germPct', 'daysToSprout', 'daysToBloom', 'notes', 'createdBy', 'loggedByName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['seedLotId', 'varietyId', 'trayLabel', 'dateSown', 'seedsSown', 'seedsSprouted', 'germPct', 'daysToSprout', 'daysToBloom', 'notes', 'createdBy', 'loggedByName', 'createdAt', 'updatedAt'])
+        && isValidId(data.seedLotId)
+        && isValidId(data.varietyId)
+        && isBoundedString(data.trayLabel, 0, 80)
+        && isBoundedString(data.dateSown, 1, 20)
+        && isNonNegNumber(data.seedsSown, 1000000) && data.seedsSown >= 1
+        && isNonNegNumber(data.seedsSprouted, 1000000)
+        && data.seedsSprouted <= data.seedsSown
+        && isNonNegNumber(data.germPct, 100)
+        && isNonNegNumber(data.daysToSprout, 365)
+        && isNonNegNumber(data.daysToBloom, 730)
+        && isBoundedString(data.notes, 0, 1000)
+        && isValidId(data.createdBy)
+        && isBoundedString(data.loggedByName, 1, 120)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // -------------------------------------------------------------------------
+    // /users/{userId} — strict PII isolation (own pointer doc only)
+    // -------------------------------------------------------------------------
+    match /users/{userId} {
+      allow get: if isVerified() && isValidId(userId) && request.auth.uid == userId;
+      allow list: if false;
+      allow create: if isVerified()
+        && isValidId(userId)
+        && request.auth.uid == userId
+        && isValidUserProfile(incoming())
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(userId)
+        && request.auth.uid == userId
+        && isValidUserProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['workspaceId', 'displayName', 'email', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // /invites/{inviteId} — owner-issued invites (email or ownerId scoped)
+    // -------------------------------------------------------------------------
+    match /invites/{inviteId} {
+      allow get: if isVerified()
+        && isValidId(inviteId)
+        && (existing().email == authEmail() || existing().ownerId == request.auth.uid);
+      allow list: if isVerified()
+        && (resource.data.email == authEmail() || resource.data.ownerId == request.auth.uid);
+      allow create: if isVerified()
+        && isValidId(inviteId)
+        && isValidInvite(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().status == 'pending'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isWsOwner(incoming().workspaceId);
+      allow update: if isVerified()
+        && isValidId(inviteId)
+        && isValidInvite(incoming())
+        && incoming().workspaceId == existing().workspaceId
+        && incoming().ownerId == existing().ownerId
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isWsOwner(existing().workspaceId) && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'status', 'updatedAt'])) ||
+          (existing().email == authEmail() && existing().status == 'pending' && incoming().status == 'accepted' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+        );
+      allow delete: if isVerified() && isValidId(inviteId) && isWsOwner(existing().workspaceId);
+    }
+
+    // -------------------------------------------------------------------------
+    // /workspaces/{workspaceId} — Shared Nursery Workspace
+    // -------------------------------------------------------------------------
+    match /workspaces/{workspaceId} {
+      allow get: if isVerified() && isValidId(workspaceId) && isMember(workspaceId);
+      allow list: if false;
+      allow create: if isVerified()
+        && isValidId(workspaceId)
+        && isValidWorkspace(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid));
+      allow update: if isVerified()
+        && isValidId(workspaceId)
+        && isValidWorkspace(incoming())
+        && isWsOwner(workspaceId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'defaultSeason', 'defaultBufferPct', 'minSplitSavingsCents', 'overbuyRatioThreshold', 'updatedAt']);
+      allow delete: if false;
+
+      // Members RBAC Subcollection
+      match /members/{memberUid} {
+        allow get: if isVerified() && isValidId(workspaceId) && isValidId(memberUid) && isMember(workspaceId);
+        allow list: if isMember(workspaceId);
+        allow create: if isVerified()
+          && isValidId(workspaceId)
+          && isValidId(memberUid)
+          && isValidMember(incoming())
+          && incoming().workspaceId == workspaceId
+          && incoming().uid == memberUid
+          && incoming().uid == request.auth.uid
+          && incoming().addedBy == request.auth.uid
+          && incoming().email == authEmail()
+          && incoming().joinedAt == request.time
+          && (
+            // Bootstrap workspace owner atomically with workspace creation
+            (incoming().role == 'owner' && getAfter(/databases/$(database)/documents/workspaces/$(workspaceId)).data.ownerId == request.auth.uid) ||
+            // Accept a matching verified pending invite atomically (marks invite accepted in same batch)
+            (
+              incoming().inviteId.size() >= 1
+              && exists(/databases/$(database)/documents/invites/$(incoming().inviteId))
+              && get(/databases/$(database)/documents/invites/$(incoming().inviteId)).data.workspaceId == workspaceId
+              && get(/databases/$(database)/documents/invites/$(incoming().inviteId)).data.status == 'pending'
+              && get(/databases/$(database)/documents/invites/$(incoming().inviteId)).data.email == authEmail()
+              && incoming().role == get(/databases/$(database)/documents/invites/$(incoming().inviteId)).data.role
+              && getAfter(/databases/$(database)/documents/invites/$(incoming().inviteId)).data.status == 'accepted'
+            )
+          );
+        allow update: if isVerified()
+          && isValidId(workspaceId)
+          && isValidId(memberUid)
+          && isValidMember(incoming())
+          && isWsOwner(workspaceId)
+          && incoming().uid == existing().uid
+          && incoming().workspaceId == existing().workspaceId
+          && incoming().email == existing().email
+          && incoming().joinedAt == existing().joinedAt
+          && incoming().addedBy == existing().addedBy
+          && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'displayName']);
+        allow delete: if isVerified()
+          && isValidId(workspaceId)
+          && isValidId(memberUid)
+          && isWsOwner(workspaceId)
+          && memberUid != request.auth.uid;
+      }
+
+      // Vendors & Shipping Rules
+      match /vendors/{vendorId} {
+        allow get: if isVerified() && isValidId(workspaceId) && isValidId(vendorId) && isMember(workspaceId);
+        allow list: if isMember(workspaceId);
+        allow create: if isVerified()
+          && isValidId(workspaceId)
+          && isValidId(vendorId)
+          && isValidVendor(incoming())
+          && incoming().createdBy == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isMember(workspaceId);
+        allow update: if isVerified()
+          && isValidId(workspaceId)
+          && isValidId(vendorId)
+          && isValidVendor(incoming())
+          && incoming().createdBy == existing().createdBy
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            (isWsOwner(workspaceId) && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'website', 'flatShippingCents', 'freeShippingMinCents', 'tiers', 'leadTimeDays', 'notes', 'updatedAt'])) ||
+            (isMember(workspaceId) && incoming().diff(existing()).affectedKeys().hasOnly(['notes', 'updatedAt']))
+          );
+        allow delete: if isVerified() && isValidId(workspaceId) && isValidId(vendorId) && isWsOwner(workspaceId);
+      }
+
+      // Varieties
+      match /varieties/{varietyId} {
+        allow get: if isVerified() && isValidId(workspaceId) && isValidId(varietyId) && isMember(workspaceId);
+        allow list: if isMember(workspaceId);
+        allow create: if isVerified()
+          && isValidId(workspaceId)
+          && isValidId(varietyId)
+          && isValidVariety(incoming())
+          && incoming().createdBy == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isMember(workspaceId);
+        allow update: if isVerified()
+          && isValidId(workspaceId)
+          && isValidId(varietyId)
+          && isValidVariety(incoming())
+          && incoming().createdBy == existing().createdBy
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            (isWsOwner(workspaceId) && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'category', 'defaultGermPct', 'typicalDaysToSprout', 'typicalDaysToBloom', 'viabilityYears', 'targetPlants', 'safetyBufferPct', 'notes', 'updatedAt'])) ||
+            (isMember(workspaceId) && incoming().diff(existing()).affectedKeys().hasOnly(['targetPlants', 'notes', 'updatedAt']))
+          );
+        allow delete: if isVerified() && isValidId(workspaceId) && isValidId(varietyId) && isWsOwner(workspaceId);
+      }
+
+      // Vendor Quotes
+      match /vendorQuotes/{quoteId} {
+        allow get: if isVerified() && isValidId(workspaceId) && isValidId(quoteId) && isMember(workspaceId);
+        allow list: if isMember(workspaceId);
+        allow create: if isVerified()
+          && isValidId(workspaceId)
+          && isValidId(quoteId)
+          && isValidVendorQuote(incoming())
+          && incoming().createdBy == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isMember(workspaceId);
+        allow update: if isVerified()
+          && isValidId(workspaceId)
+          && isValidId(quoteId)
+          && isValidVendorQuote(incoming())
+          && incoming().createdBy == existing().createdBy
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && isWsOwner(workspaceId)
+          && incoming().diff(existing()).affectedKeys().hasOnly(['varietyId', 'vendorId', 'packLabel', 'seedsPerPack', 'priceCents', 'seasonYear', 'inStock', 'source', 'updatedAt']);
+        allow delete: if isVerified() && isValidId(workspaceId) && isValidId(quoteId) && isWsOwner(workspaceId);
+      }
+
+      // Seed Lots (Inventory)
+      match /seedLots/{lotId} {
+        allow get: if isVerified() && isValidId(workspaceId) && isValidId(lotId) && isMember(workspaceId);
+        allow list: if isMember(workspaceId);
+        allow create: if isVerified()
+          && isValidId(workspaceId)
+          && isValidId(lotId)
+          && isValidSeedLot(incoming())
+          && incoming().createdBy == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isMember(workspaceId);
+        allow update: if isVerified()
+          && isValidId(workspaceId)
+          && isValidId(lotId)
+          && isValidSeedLot(incoming())
+          && incoming().createdBy == existing().createdBy
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            (isWsOwner(workspaceId) && incoming().diff(existing()).affectedKeys().hasOnly(['varietyId', 'vendorId', 'orderId', 'lotCode', 'purchaseDate', 'seasonYear', 'originalSeeds', 'leftoverSeeds', 'packCostCents', 'allocatedShippingCents', 'costPerSeedCents', 'viabilityYear', 'status', 'storageLocation', 'notes', 'updatedAt'])) ||
+            (isMember(workspaceId) && incoming().diff(existing()).affectedKeys().hasOnly(['leftoverSeeds', 'status', 'storageLocation', 'notes', 'updatedAt']))
+          );
+        allow delete: if isVerified() && isValidId(workspaceId) && isValidId(lotId) && isWsOwner(workspaceId);
+      }
+
+      // Purchase Orders
+      match /purchaseOrders/{orderId} {
+        allow get: if isVerified() && isValidId(workspaceId) && isValidId(orderId) && isMember(workspaceId);
+        allow list: if isMember(workspaceId);
+        allow create: if isVerified()
+          && isValidId(workspaceId)
+          && isValidId(orderId)
+          && isValidPurchaseOrder(incoming())
+          && incoming().createdBy == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isMember(workspaceId);
+        allow update: if isVerified()
+          && isValidId(workspaceId)
+          && isValidId(orderId)
+          && isValidPurchaseOrder(incoming())
+          && incoming().createdBy == existing().createdBy
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            (isWsOwner(workspaceId) && incoming().diff(existing()).affectedKeys().hasOnly(['vendorId', 'vendorName', 'seasonYear', 'orderDate', 'status', 'items', 'subtotalCents', 'shippingCents', 'taxCents', 'totalCents', 'invoiceRef', 'notes', 'updatedAt'])) ||
+            (isMember(workspaceId) && existing().status in ['planned', 'ordered'] && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'notes', 'invoiceRef', 'updatedAt']))
+          );
+        allow delete: if isVerified() && isValidId(workspaceId) && isValidId(orderId) && isWsOwner(workspaceId);
+      }
+
+      // Growth & Germination Logs
+      match /growthLogs/{logId} {
+        allow get: if isVerified() && isValidId(workspaceId) && isValidId(logId) && isMember(workspaceId);
+        allow list: if isMember(workspaceId);
+        allow create: if isVerified()
+          && isValidId(workspaceId)
+          && isValidId(logId)
+          && isValidGrowthLog(incoming())
+          && incoming().createdBy == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isMember(workspaceId);
+        allow update: if isVerified()
+          && isValidId(workspaceId)
+          && isValidId(logId)
+          && isValidGrowthLog(incoming())
+          && incoming().createdBy == existing().createdBy
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            (isWsOwner(workspaceId) || existing().createdBy == request.auth.uid)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['trayLabel', 'dateSown', 'seedsSown', 'seedsSprouted', 'germPct', 'daysToSprout', 'daysToBloom', 'notes', 'updatedAt'])
+          );
+        allow delete: if isVerified()
+          && isValidId(workspaceId)
+          && isValidId(logId)
+          && (isWsOwner(workspaceId) || (isMember(workspaceId) && existing().createdBy == request.auth.uid));
+      }
+    }
+  }
+}

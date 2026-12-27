@@ -1,0 +1,6 @@
+{
+  "name": "SeedLedger",
+  "description": "Shared seed ordering optimizer, Google Sheets importer, inventory ledger, and germination tracker for garden nurseries and cut flower businesses.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

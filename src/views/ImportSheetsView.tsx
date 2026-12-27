@@ -1,0 +1,604 @@
+import { useMemo, useState } from 'react';
+import {
+  AlertCircle,
+  CheckCircle2,
+  FileSpreadsheet,
+  Loader2,
+  RefreshCw,
+} from 'lucide-react';
+import {
+  ColumnMapping,
+  detectHeaderRowIndex,
+  extractSpreadsheetId,
+  fetchSheetValues,
+  fetchSpreadsheetMeta,
+  guessColumnMapping,
+  MappingField,
+  SheetsAuthError,
+  SpreadsheetMeta,
+} from '../lib/sheets';
+import {
+  extractSeedCountFromPackLabel,
+  formatCurrency,
+  parseDollarsToCents,
+  parsePositiveInt,
+} from '../lib/format';
+import { commitSheetImport, SheetImportRow } from '../lib/workspaceStore';
+import {
+  MemberRole,
+  Variety,
+  Vendor,
+  VendorQuote,
+  Workspace,
+} from '../types/seedledger';
+import { getAccessToken } from '../lib/firebase';
+
+interface ImportSheetsViewProps {
+  workspace: Workspace;
+  userId: string;
+  role: MemberRole;
+  vendors: Vendor[];
+  varieties: Variety[];
+  quotes: VendorQuote[];
+  onReconnectSheets: () => Promise<string | null>;
+  onImported: () => Promise<void>;
+}
+
+const FIELD_META: { field: MappingField; label: string; required?: boolean; hint: string }[] = [
+  { field: 'variety', label: 'Variety / Crop', required: true, hint: 'Flower or plant name' },
+  { field: 'vendor', label: 'Vendor / Supplier', required: true, hint: 'Company bought from' },
+  { field: 'price', label: 'Price Paid ($)', required: true, hint: 'Unit or pack cost' },
+  { field: 'seedsPerPack', label: 'Seeds per Pack', hint: 'Exact count (optional)' },
+  { field: 'packLabel', label: 'Pack Size Label', hint: 'e.g. 500 seeds, 1/4 oz' },
+  { field: 'quantity', label: 'Qty (Packs)', hint: 'Defaults to 1' },
+  { field: 'shipping', label: 'Shipping ($)', hint: 'Per vendor order' },
+  { field: 'seasonYear', label: 'Season / Year', hint: 'e.g. 2024' },
+  { field: 'orderDate', label: 'Order Date', hint: 'YYYY-MM-DD' },
+  { field: 'category', label: 'Category', hint: 'Cut flower, herb, etc.' },
+  { field: 'germPct', label: 'Germ Rate (%)', hint: 'If tracked in sheet' },
+  { field: 'daysToSprout', label: 'Days to Sprout', hint: 'Optional' },
+  { field: 'daysToBloom', label: 'Days to Bloom', hint: 'Optional' },
+  { field: 'notes', label: 'Notes', hint: 'Optional' },
+];
+
+export function ImportSheetsView({
+  workspace,
+  userId,
+  role,
+  vendors,
+  varieties,
+  quotes,
+  onReconnectSheets,
+  onImported,
+}: ImportSheetsViewProps) {
+  const [sheetInput, setSheetInput] = useState('');
+  const [loadingMeta, setLoadingMeta] = useState(false);
+  const [loadingRows, setLoadingRows] = useState(false);
+  const [meta, setMeta] = useState<SpreadsheetMeta | null>(null);
+  const [selectedTab, setSelectedTab] = useState('');
+  const [rawRows, setRawRows] = useState<string[][]>([]);
+  const [headerRowIdx, setHeaderRowIdx] = useState(0);
+  const [mapping, setMapping] = useState<ColumnMapping>({});
+  const [defaultYear, setDefaultYear] = useState(String(new Date().getFullYear() - 1));
+  const [defaultSeeds, setDefaultSeeds] = useState('100');
+  const [createLots, setCreateLots] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [needsReconnect, setNeedsReconnect] = useState(false);
+  const [committing, setCommitting] = useState(false);
+  const [resultMsg, setResultMsg] = useState<string | null>(null);
+
+  const ensureToken = async (): Promise<string | null> => {
+    const existing = getAccessToken();
+    if (existing) return existing;
+    setNeedsReconnect(true);
+    setError('Please reconnect Google Sheets to authorize reading your spreadsheet.');
+    return null;
+  };
+
+  const handleLoadSpreadsheet = async (overrideToken?: string) => {
+    setError(null);
+    setResultMsg(null);
+    const id = extractSpreadsheetId(sheetInput);
+    if (!id) {
+      setError('Paste a valid Google Sheets URL or spreadsheet ID.');
+      return;
+    }
+    const token = overrideToken || (await ensureToken());
+    if (!token) return;
+
+    setLoadingMeta(true);
+    setNeedsReconnect(false);
+    try {
+      const loaded = await fetchSpreadsheetMeta(id, token);
+      setMeta(loaded);
+      if (loaded.tabs.length > 0) {
+        const firstTab = loaded.tabs[0].title;
+        setSelectedTab(firstTab);
+        await loadTabRows(id, firstTab, token);
+      } else {
+        setError('This spreadsheet does not contain any tabs.');
+      }
+    } catch (err) {
+      if (err instanceof SheetsAuthError) {
+        setNeedsReconnect(true);
+      }
+      setError(err instanceof Error ? err.message : 'Unable to load spreadsheet.');
+    } finally {
+      setLoadingMeta(false);
+    }
+  };
+
+  const loadTabRows = async (spreadsheetId: string, tabTitle: string, overrideToken?: string) => {
+    const token = overrideToken || (await ensureToken());
+    if (!token) return;
+    setLoadingRows(true);
+    setError(null);
+    try {
+      const values = await fetchSheetValues(spreadsheetId, tabTitle, token);
+      setRawRows(values);
+      if (values.length > 0) {
+        const detected = detectHeaderRowIndex(values);
+        setHeaderRowIdx(detected);
+        setMapping(guessColumnMapping(values[detected] || []));
+      } else {
+        setMapping({});
+      }
+    } catch (err) {
+      if (err instanceof SheetsAuthError) {
+        setNeedsReconnect(true);
+      }
+      setError(err instanceof Error ? err.message : 'Unable to read selected tab.');
+    } finally {
+      setLoadingRows(false);
+    }
+  };
+
+  const handleReconnect = async () => {
+    setError(null);
+    const newToken = await onReconnectSheets();
+    if (newToken) {
+      setNeedsReconnect(false);
+      if (sheetInput.trim()) {
+        await handleLoadSpreadsheet(newToken);
+      }
+    }
+  };
+
+  const headers = rawRows[headerRowIdx] || [];
+  const dataRows = useMemo(() => rawRows.slice(headerRowIdx + 1), [rawRows, headerRowIdx]);
+
+  const existingQuoteKeys = useMemo(() => {
+    const varMap = new Map(varieties.map((v) => [v.id, v.name.trim().toLowerCase()]));
+    const vndMap = new Map(vendors.map((v) => [v.id, v.name.trim().toLowerCase()]));
+    return new Set(
+      quotes.map(
+        (q) =>
+          `${varMap.get(q.varietyId) || ''}|${vndMap.get(q.vendorId) || ''}|${q.seasonYear}|${q.seedsPerPack}|${q.priceCents}`
+      )
+    );
+  }, [quotes, varieties, vendors]);
+
+  const parsedPreview = useMemo(() => {
+    if (mapping.variety === undefined || mapping.vendor === undefined || mapping.price === undefined) {
+      return { validRows: [] as SheetImportRow[], duplicateCount: 0, skippedCount: 0 };
+    }
+    const validRows: SheetImportRow[] = [];
+    let duplicateCount = 0;
+    let skippedCount = 0;
+    const fallbackYear = parsePositiveInt(defaultYear, new Date().getFullYear() - 1);
+    const fallbackSeeds = Math.max(1, parsePositiveInt(defaultSeeds, 100));
+
+    for (const row of dataRows) {
+      const get = (field: MappingField) => {
+        const idx = mapping[field];
+        return idx === undefined ? '' : (row[idx] ?? '').trim();
+      };
+      const varietyName = get('variety');
+      const vendorName = get('vendor');
+      const priceRaw = get('price');
+      if (!varietyName || !vendorName || !priceRaw) {
+        if (row.some((c) => c.trim().length > 0)) skippedCount++;
+        continue;
+      }
+
+      const packLabel = get('packLabel');
+      const seedsExplicit = parsePositiveInt(get('seedsPerPack'), 0);
+      const seedsParsed = seedsExplicit > 0 ? seedsExplicit : extractSeedCountFromPackLabel(packLabel) || fallbackSeeds;
+      const quantity = Math.max(1, parsePositiveInt(get('quantity'), 1));
+      const priceCents = parseDollarsToCents(priceRaw);
+      const shippingCents = parseDollarsToCents(get('shipping'));
+      const yrRaw = get('seasonYear');
+      const yrMatch = yrRaw.match(/\b(20\d{2})\b/);
+      const seasonYear = yrMatch ? Number.parseInt(yrMatch[1], 10) : fallbackYear;
+      const orderDate = get('orderDate');
+      const germRaw = get('germPct');
+      const germVal = germRaw ? Number.parseFloat(germRaw.replace(/[^0-9.]/g, '')) : NaN;
+      const germPct = Number.isFinite(germVal) && germVal > 0 && germVal <= 100 ? germVal : null;
+      const sproutVal = parsePositiveInt(get('daysToSprout'), 0);
+      const bloomVal = parsePositiveInt(get('daysToBloom'), 0);
+
+      const dupKey = `${varietyName.toLowerCase()}|${vendorName.toLowerCase()}|${seasonYear}|${seedsParsed}|${priceCents}`;
+      if (existingQuoteKeys.has(dupKey)) {
+        duplicateCount++;
+        continue;
+      }
+
+      validRows.push({
+        varietyName,
+        category: get('category') || 'Cut Flower — Annual',
+        vendorName,
+        packLabel: packLabel || `${seedsParsed} seeds`,
+        seedsPerPack: seedsParsed,
+        quantity,
+        priceCents,
+        shippingCents,
+        seasonYear,
+        orderDate: /^\d{4}-\d{2}-\d{2}$/.test(orderDate) ? orderDate : `${seasonYear}-01-15`,
+        germPct,
+        daysToSprout: sproutVal > 0 ? sproutVal : null,
+        daysToBloom: bloomVal > 0 ? bloomVal : null,
+        notes: get('notes'),
+      });
+    }
+    return { validRows, duplicateCount, skippedCount };
+  }, [dataRows, mapping, defaultYear, defaultSeeds, existingQuoteKeys]);
+
+  const handleCommit = async () => {
+    if (!meta || parsedPreview.validRows.length === 0) return;
+    setCommitting(true);
+    setError(null);
+    setResultMsg(null);
+    try {
+      const summary = await commitSheetImport({
+        workspaceId: workspace.id,
+        uid: userId,
+        existingVendors: vendors,
+        existingVarieties: varieties,
+        rows: parsedPreview.validRows,
+        sourceName: `${meta.title} (${selectedTab})`,
+        createInventoryLots: createLots,
+      });
+      setResultMsg(
+        `Imported ${summary.ordersAdded} order(s), ${summary.quotesAdded} quote(s), ${summary.vendorsAdded} new vendor(s), ${summary.varietiesAdded} new variety(ies)${
+          summary.lotsAdded > 0 ? `, and ${summary.lotsAdded} seed lot(s)` : ''
+        }.`
+      );
+      await onImported();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Import failed. Please try again.');
+    } finally {
+      setCommitting(false);
+    }
+  };
+
+  const hasRequiredMappings =
+    mapping.variety !== undefined && mapping.vendor !== undefined && mapping.price !== undefined;
+
+  return (
+    <div className="space-y-6 max-w-6xl">
+      <div>
+        <h1 className="text-2xl font-semibold text-[#111827] tracking-tight">
+          Import Past Google Spreadsheets
+        </h1>
+        <p className="text-sm text-[#4B5563] mt-1 max-w-2xl">
+          Paste the link to any previous season’s Google Sheet. SeedLedger reads the tabs directly
+          (read-only), skips duplicate quotes, and populates your vendors, varieties, pricing
+          history, and orders.
+        </p>
+      </div>
+
+      {role !== 'owner' && (
+        <div className="bg-white border border-[#E5E7EB] rounded-lg p-5 text-sm text-[#4B5563]">
+          Staff members can view imported orders and log sowing results. Ask a workspace Owner if a
+          historical Google Sheet needs to be imported.
+        </div>
+      )}
+
+      {/* Step 1: URL Input */}
+      <section className="bg-white border border-[#E5E7EB] rounded-lg p-6 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-end gap-3">
+          <div className="flex-1 min-w-0">
+            <label htmlFor="sheet-url" className="block text-sm font-medium text-[#111827] mb-1.5">
+              Google Sheet URL or Spreadsheet ID
+            </label>
+            <input
+              id="sheet-url"
+              type="text"
+              value={sheetInput}
+              onChange={(e) => setSheetInput(e.target.value)}
+              placeholder="https://docs.google.com/spreadsheets/d/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms/edit"
+              className="w-full h-10 px-3 text-sm bg-white border border-[#D1D5DB] rounded-md text-[#111827] placeholder:text-[#9CA3AF]"
+            />
+          </div>
+          <button
+            type="button"
+            onClick={() => handleLoadSpreadsheet()}
+            disabled={loadingMeta || !sheetInput.trim()}
+            className="h-10 px-5 inline-flex items-center justify-center gap-2 text-sm font-medium text-white bg-[#1B4332] rounded-md hover:bg-[#2D6A4F] transition-colors cursor-pointer whitespace-nowrap disabled:opacity-60"
+          >
+            {loadingMeta ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <FileSpreadsheet className="w-4 h-4" />
+            )}
+            Load spreadsheet
+          </button>
+          {needsReconnect && (
+            <button
+              type="button"
+              onClick={handleReconnect}
+              className="h-10 px-4 inline-flex items-center justify-center gap-2 text-sm font-medium text-[#1B4332] bg-[#E9F2EE] rounded-md hover:bg-[#DCECE4] transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <RefreshCw className="w-4 h-4" />
+              Reconnect Google Sheets
+            </button>
+          )}
+        </div>
+
+        {!getAccessToken() && !needsReconnect && (
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#E5E7EB]">
+            <p className="text-xs text-[#6B7280]">
+              Google Sheets session token is not currently active in memory. Connect once to load
+              sheets.
+            </p>
+            <button
+              type="button"
+              onClick={handleReconnect}
+              className="text-xs font-medium text-[#1B4332] hover:underline cursor-pointer whitespace-nowrap"
+            >
+              Connect Google Sheets
+            </button>
+          </div>
+        )}
+
+        {error && (
+          <div className="flex items-start gap-2 text-sm text-[#DC2626] pt-1" role="alert">
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>{error}</span>
+          </div>
+        )}
+
+        {resultMsg && (
+          <div className="flex items-start gap-2 text-sm text-[#16A34A] pt-1" role="status">
+            <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>{resultMsg}</span>
+          </div>
+        )}
+      </section>
+
+      {/* Step 2: Tab & Header Selection */}
+      {meta && (
+        <section className="bg-white border border-[#E5E7EB] rounded-lg p-6 space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-[#E5E7EB]">
+            <div>
+              <h2 className="text-base font-semibold text-[#111827]">{meta.title}</h2>
+              <p className="text-xs text-[#6B7280] mt-0.5">
+                {meta.tabs.length} tab{meta.tabs.length === 1 ? '' : 's'} found
+                <span className="mx-1.5">·</span>
+                {rawRows.length} rows loaded
+              </p>
+            </div>
+            <div className="flex flex-wrap items-end gap-3">
+              <div>
+                <label htmlFor="sheet-tab" className="block text-xs font-medium text-[#4B5563] mb-1">
+                  Sheet tab
+                </label>
+                <select
+                  id="sheet-tab"
+                  value={selectedTab}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setSelectedTab(next);
+                    loadTabRows(meta.spreadsheetId, next);
+                  }}
+                  className="h-9 px-3 text-sm bg-white border border-[#D1D5DB] rounded-md text-[#111827]"
+                >
+                  {meta.tabs.map((tab) => (
+                    <option key={tab.sheetId} value={tab.title}>
+                      {tab.title}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label htmlFor="header-row" className="block text-xs font-medium text-[#4B5563] mb-1">
+                  Header row
+                </label>
+                <select
+                  id="header-row"
+                  value={headerRowIdx}
+                  onChange={(e) => {
+                    const idx = Number.parseInt(e.target.value, 10);
+                    setHeaderRowIdx(idx);
+                    setMapping(guessColumnMapping(rawRows[idx] || []));
+                  }}
+                  className="h-9 px-3 text-sm font-mono bg-white border border-[#D1D5DB] rounded-md text-[#111827]"
+                >
+                  {rawRows.slice(0, 8).map((_, idx) => (
+                    <option key={idx} value={idx}>
+                      Row {idx + 1}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+          </div>
+
+          {loadingRows ? (
+            <div className="py-8 flex items-center justify-center gap-2 text-sm text-[#6B7280]">
+              <Loader2 className="w-4 h-4 animate-spin" />
+              Reading tab rows…
+            </div>
+          ) : headers.length === 0 ? (
+            <p className="text-sm text-[#6B7280] py-6">
+              This tab appears empty. Choose another tab above.
+            </p>
+          ) : (
+            <>
+              <div>
+                <h3 className="text-sm font-semibold text-[#111827] mb-3">
+                  Map spreadsheet columns
+                </h3>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                  {FIELD_META.map(({ field, label, required, hint }) => (
+                    <div key={field}>
+                      <label className="block text-xs font-medium text-[#374151] mb-1">
+                        {label}
+                        {required && <span className="text-[#DC2626] ml-0.5">*</span>}
+                      </label>
+                      <select
+                        value={mapping[field] === undefined ? '' : String(mapping[field])}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setMapping((prev) => {
+                            const next = { ...prev };
+                            if (val === '') delete next[field];
+                            else next[field] = Number.parseInt(val, 10);
+                            return next;
+                          });
+                        }}
+                        className="w-full h-9 px-2.5 text-sm bg-white border border-[#D1D5DB] rounded-md text-[#111827]"
+                      >
+                        <option value="">Not mapped ({hint})</option>
+                        {headers.map((h, i) => (
+                          <option key={i} value={i}>
+                            {h || `Column ${i + 1}`}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-end gap-6 pt-4 border-t border-[#E5E7EB]">
+                <div>
+                  <label htmlFor="fallback-year" className="block text-xs font-medium text-[#4B5563] mb-1">
+                    Default season year
+                  </label>
+                  <input
+                    id="fallback-year"
+                    type="number"
+                    min={2000}
+                    max={2100}
+                    value={defaultYear}
+                    onChange={(e) => setDefaultYear(e.target.value)}
+                    className="w-28 h-9 px-3 text-sm font-mono tabular-nums bg-white border border-[#D1D5DB] rounded-md"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="fallback-seeds" className="block text-xs font-medium text-[#4B5563] mb-1">
+                    Default seeds per pack
+                  </label>
+                  <input
+                    id="fallback-seeds"
+                    type="number"
+                    min={1}
+                    value={defaultSeeds}
+                    onChange={(e) => setDefaultSeeds(e.target.value)}
+                    className="w-28 h-9 px-3 text-sm font-mono tabular-nums bg-white border border-[#D1D5DB] rounded-md"
+                  />
+                </div>
+                <label className="inline-flex items-center gap-2 text-sm text-[#374151] pb-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={createLots}
+                    onChange={(e) => setCreateLots(e.target.checked)}
+                    className="w-4 h-4 accent-[#1B4332]"
+                  />
+                  Also add imported orders to Seed Inventory
+                </label>
+              </div>
+            </>
+          )}
+        </section>
+      )}
+
+      {/* Step 3: Preview & Commit */}
+      {meta && headers.length > 0 && (
+        <section className="bg-white border border-[#E5E7EB] rounded-lg overflow-hidden">
+          <div className="px-6 py-4 flex flex-wrap items-center justify-between gap-4 border-b border-[#E5E7EB]">
+            <div>
+              <h2 className="text-base font-semibold text-[#111827]">Import preview</h2>
+              <p className="text-xs text-[#6B7280] mt-0.5 tabular-nums">
+                {parsedPreview.validRows.length} ready to import
+                <span className="mx-1.5">·</span>
+                {parsedPreview.duplicateCount} duplicate skipped
+                <span className="mx-1.5">·</span>
+                {parsedPreview.skippedCount} incomplete skipped
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={!hasRequiredMappings || parsedPreview.validRows.length === 0 || committing || role !== 'owner'}
+              onClick={handleCommit}
+              className="px-4 py-2 text-sm font-medium text-white bg-[#1B4332] rounded-md hover:bg-[#2D6A4F] transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50"
+            >
+              {committing
+                ? 'Importing…'
+                : `Import ${parsedPreview.validRows.length} row${parsedPreview.validRows.length === 1 ? '' : 's'}`}
+            </button>
+          </div>
+
+          {!hasRequiredMappings ? (
+            <p className="px-6 py-8 text-sm text-[#6B7280]">
+              Map the required columns (<strong>Variety / Crop</strong>,{' '}
+              <strong>Vendor / Supplier</strong>, and <strong>Price Paid ($)</strong>) to preview
+              rows.
+            </p>
+          ) : parsedPreview.validRows.length === 0 ? (
+            <p className="px-6 py-8 text-sm text-[#6B7280]">
+              No new rows found to import from this tab.
+            </p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-[#E5E7EB] bg-[#F9FAFB] text-xs font-medium text-[#4B5563]">
+                    <th className="py-2.5 px-4">Variety</th>
+                    <th className="py-2.5 px-4">Vendor</th>
+                    <th className="py-2.5 px-4">Pack</th>
+                    <th className="py-2.5 px-4 text-right">Seeds</th>
+                    <th className="py-2.5 px-4 text-right">Qty</th>
+                    <th className="py-2.5 px-4 text-right">Price</th>
+                    <th className="py-2.5 px-4 text-right">Shipping</th>
+                    <th className="py-2.5 px-4 text-right">Season</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#E5E7EB] text-sm">
+                  {parsedPreview.validRows.slice(0, 40).map((r, i) => (
+                    <tr key={i} className="hover:bg-[#F9FAFB]">
+                      <td className="py-2.5 px-4 font-medium text-[#111827]">{r.varietyName}</td>
+                      <td className="py-2.5 px-4 text-[#4B5563]">{r.vendorName}</td>
+                      <td className="py-2.5 px-4 text-[#4B5563]">{r.packLabel}</td>
+                      <td className="py-2.5 px-4 text-right font-mono tabular-nums text-[#374151]">
+                        {r.seedsPerPack.toLocaleString()}
+                      </td>
+                      <td className="py-2.5 px-4 text-right font-mono tabular-nums text-[#374151]">
+                        {r.quantity}
+                      </td>
+                      <td className="py-2.5 px-4 text-right font-mono tabular-nums text-[#111827]">
+                        {formatCurrency(r.priceCents)}
+                      </td>
+                      <td className="py-2.5 px-4 text-right font-mono tabular-nums text-[#6B7280]">
+                        {r.shippingCents > 0 ? formatCurrency(r.shippingCents) : '—'}
+                      </td>
+                      <td className="py-2.5 px-4 text-right font-mono tabular-nums text-[#4B5563]">
+                        {r.seasonYear}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              {parsedPreview.validRows.length > 40 && (
+                <p className="px-6 py-3 text-xs text-[#6B7280] border-t border-[#E5E7EB]">
+                  Showing first 40 of {parsedPreview.validRows.length} rows ready to import.
+                </p>
+              )}
+            </div>
+          )}
+        </section>
+      )}
+    </div>
+  );
+}
