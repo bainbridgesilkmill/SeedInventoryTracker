@@ -1,5 +1,17 @@
 import { useMemo, useState } from 'react';
-import { Download, Edit3, Plus, Sprout, Trash2, X } from 'lucide-react';
+import {
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
+  Download,
+  Edit3,
+  Filter,
+  Plus,
+  RotateCcw,
+  Sprout,
+  Trash2,
+  X,
+} from 'lucide-react';
 import {
   GrowthLog,
   LotStatus,
@@ -45,6 +57,75 @@ const STATUS_LABEL: Record<LotStatus, { text: string; className: string }> = {
   empty: { text: 'Empty', className: 'text-[#6B7280]' },
 };
 
+const STATUS_ORDER: Record<LotStatus, number> = {
+  active: 0,
+  low: 1,
+  expiring: 2,
+  expired: 3,
+  empty: 4,
+};
+
+type SortColumn =
+  | 'variety'
+  | 'vendor'
+  | 'leftover'
+  | 'viabilityYear'
+  | 'costPerUnit'
+  | 'germPct'
+  | 'daysToSprout'
+  | 'daysToBloom'
+  | 'status';
+
+type SortDir = 'asc' | 'desc';
+
+function matchesNumericFilter(
+  value: number | null,
+  raw: string,
+  defaultOp: '>=' | '<='
+): boolean {
+  const cleaned = raw.trim().replace(/[$,%d,\s]/gi, '');
+  if (!cleaned) return true;
+  if (value === null || Number.isNaN(value)) return false;
+
+  const rangeMatch = cleaned.match(/^(-?\d*\.?\d+)-(-?\d*\.?\d+)$/);
+  if (rangeMatch) {
+    const a = Number(rangeMatch[1]);
+    const b = Number(rangeMatch[2]);
+    if (Number.isNaN(a) || Number.isNaN(b)) return true;
+    const lo = Math.min(a, b);
+    const hi = Math.max(a, b);
+    return value >= lo && value <= hi;
+  }
+
+  const opMatch = cleaned.match(/^(>=|<=|>|<|=)?(-?\d*\.?\d+)$/);
+  if (!opMatch) return false;
+  const op = opMatch[1] || defaultOp;
+  const num = Number(opMatch[2]);
+  if (Number.isNaN(num)) return true;
+
+  switch (op) {
+    case '>=':
+      return value >= num;
+    case '<=':
+      return value <= num;
+    case '>':
+      return value > num;
+    case '<':
+      return value < num;
+    case '=':
+      return value === num;
+    default:
+      return true;
+  }
+}
+
+function compareNullableNumbers(a: number | null, b: number | null, dir: SortDir): number {
+  if (a === null && b === null) return 0;
+  if (a === null) return 1;
+  if (b === null) return -1;
+  return dir === 'asc' ? a - b : b - a;
+}
+
 export function InventoryView({
   workspace,
   userId,
@@ -59,6 +140,17 @@ export function InventoryView({
   const isOwner = role === 'owner';
   const [filter, setFilter] = useState<'all' | LotStatus>('all');
   const [search, setSearch] = useState('');
+  const [showColFilters, setShowColFilters] = useState(true);
+  const [sortCol, setSortCol] = useState<SortColumn | null>(null);
+  const [sortDir, setSortDir] = useState<SortDir>('asc');
+  const [colVariety, setColVariety] = useState('');
+  const [colVendor, setColVendor] = useState('');
+  const [colLeftover, setColLeftover] = useState('');
+  const [colViableYear, setColViableYear] = useState('all');
+  const [colCost, setColCost] = useState('');
+  const [colGerm, setColGerm] = useState('');
+  const [colSprout, setColSprout] = useState('');
+  const [colBloom, setColBloom] = useState('');
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<SeedLot | null>(null);
@@ -88,28 +180,195 @@ export function InventoryView({
     return map;
   }, [varieties, growthLogs]);
 
-  const filteredLots = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return seedLots.filter((lot) => {
-      if (filter !== 'all' && lot.status !== filter) return false;
-      if (!q) return true;
-      const v = varMap.get(lot.varietyId);
-      const vCrop = (v?.cropType || '').toLowerCase();
-      const vName = v?.name.toLowerCase() || '';
-      const vColor = (v?.color || '').toLowerCase();
-      const vItem = getItemTypeMeta(v?.itemType).label.toLowerCase();
-      const vndName = vndMap.get(lot.vendorId)?.name.toLowerCase() || '';
-      return (
-        vCrop.includes(q) ||
-        vName.includes(q) ||
-        vColor.includes(q) ||
-        vItem.includes(q) ||
-        vndName.includes(q) ||
-        lot.lotCode.toLowerCase().includes(q) ||
-        lot.storageLocation.toLowerCase().includes(q)
-      );
+  const availableViableYears = useMemo(() => {
+    const years = new Set<number>();
+    for (const lot of seedLots) {
+      if (lot.viabilityYear) years.add(lot.viabilityYear);
+    }
+    return Array.from(years).sort((a, b) => a - b);
+  }, [seedLots]);
+
+  const enrichedLots = useMemo(() => {
+    return seedLots.map((lot) => {
+      const variety = varMap.get(lot.varietyId);
+      const vendorName = vndMap.get(lot.vendorId)?.name || 'Unknown';
+      const st = statsMap.get(lot.varietyId);
+      const isSeed = isSeedItem(variety);
+      const itemMeta = getItemTypeMeta(variety?.itemType);
+      const varietyLabel = formatVarietyLabel(variety);
+      const germPct = isSeed ? (st?.avgGermPct ?? variety?.defaultGermPct ?? null) : null;
+      const daysToSprout = isSeed ? (st?.avgDaysToSprout ?? null) : null;
+      const daysToBloom = st?.avgDaysToBloom ?? null;
+      return {
+        lot,
+        variety,
+        vendorName,
+        itemMeta,
+        isSeed,
+        varietyLabel,
+        germPct,
+        daysToSprout,
+        daysToBloom,
+      };
     });
-  }, [seedLots, filter, search, varMap, vndMap]);
+  }, [seedLots, varMap, vndMap, statsMap]);
+
+  const displayedLots = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    const fVar = colVariety.trim().toLowerCase();
+    const fVnd = colVendor.trim().toLowerCase();
+
+    const filtered = enrichedLots.filter((row) => {
+      const { lot, variety, vendorName, itemMeta, varietyLabel, germPct, daysToSprout, daysToBloom } =
+        row;
+      if (filter !== 'all' && lot.status !== filter) return false;
+      if (colViableYear !== 'all' && String(lot.viabilityYear) !== colViableYear) return false;
+
+      if (q) {
+        const hitGlobal =
+          (variety?.cropType || '').toLowerCase().includes(q) ||
+          (variety?.name || '').toLowerCase().includes(q) ||
+          (variety?.color || '').toLowerCase().includes(q) ||
+          itemMeta.label.toLowerCase().includes(q) ||
+          vendorName.toLowerCase().includes(q) ||
+          lot.lotCode.toLowerCase().includes(q) ||
+          lot.storageLocation.toLowerCase().includes(q);
+        if (!hitGlobal) return false;
+      }
+
+      if (fVar) {
+        const hitVar =
+          varietyLabel.toLowerCase().includes(fVar) ||
+          (variety?.cropType || '').toLowerCase().includes(fVar) ||
+          (variety?.name || '').toLowerCase().includes(fVar) ||
+          (variety?.color || '').toLowerCase().includes(fVar) ||
+          itemMeta.label.toLowerCase().includes(fVar) ||
+          lot.storageLocation.toLowerCase().includes(fVar) ||
+          String(lot.seasonYear).includes(fVar);
+        if (!hitVar) return false;
+      }
+
+      if (fVnd) {
+        const hitVnd =
+          vendorName.toLowerCase().includes(fVnd) || lot.lotCode.toLowerCase().includes(fVnd);
+        if (!hitVnd) return false;
+      }
+
+      if (!matchesNumericFilter(lot.leftoverSeeds, colLeftover, '>=')) return false;
+      if (!matchesNumericFilter(lot.costPerSeedCents / 100, colCost, '<=')) return false;
+      if (!matchesNumericFilter(germPct, colGerm, '>=')) return false;
+      if (!matchesNumericFilter(daysToSprout, colSprout, '<=')) return false;
+      if (!matchesNumericFilter(daysToBloom, colBloom, '<=')) return false;
+
+      return true;
+    });
+
+    if (!sortCol) return filtered;
+
+    return [...filtered].sort((a, b) => {
+      switch (sortCol) {
+        case 'variety': {
+          const cmp = a.varietyLabel.localeCompare(b.varietyLabel);
+          return sortDir === 'asc' ? cmp : -cmp;
+        }
+        case 'vendor': {
+          const cmp =
+            a.vendorName.localeCompare(b.vendorName) ||
+            a.lot.lotCode.localeCompare(b.lot.lotCode);
+          return sortDir === 'asc' ? cmp : -cmp;
+        }
+        case 'leftover':
+          return compareNullableNumbers(a.lot.leftoverSeeds, b.lot.leftoverSeeds, sortDir);
+        case 'viabilityYear':
+          return compareNullableNumbers(a.lot.viabilityYear, b.lot.viabilityYear, sortDir);
+        case 'costPerUnit':
+          return compareNullableNumbers(
+            a.lot.costPerSeedCents,
+            b.lot.costPerSeedCents,
+            sortDir
+          );
+        case 'germPct':
+          return compareNullableNumbers(a.germPct, b.germPct, sortDir);
+        case 'daysToSprout':
+          return compareNullableNumbers(a.daysToSprout, b.daysToSprout, sortDir);
+        case 'daysToBloom':
+          return compareNullableNumbers(a.daysToBloom, b.daysToBloom, sortDir);
+        case 'status': {
+          const cmp = STATUS_ORDER[a.lot.status] - STATUS_ORDER[b.lot.status];
+          return sortDir === 'asc' ? cmp : -cmp;
+        }
+        default:
+          return 0;
+      }
+    });
+  }, [
+    enrichedLots,
+    filter,
+    search,
+    colVariety,
+    colVendor,
+    colLeftover,
+    colViableYear,
+    colCost,
+    colGerm,
+    colSprout,
+    colBloom,
+    sortCol,
+    sortDir,
+  ]);
+
+  const activeFilterCount =
+    (filter !== 'all' ? 1 : 0) +
+    (search.trim() ? 1 : 0) +
+    (colVariety.trim() ? 1 : 0) +
+    (colVendor.trim() ? 1 : 0) +
+    (colLeftover.trim() ? 1 : 0) +
+    (colViableYear !== 'all' ? 1 : 0) +
+    (colCost.trim() ? 1 : 0) +
+    (colGerm.trim() ? 1 : 0) +
+    (colSprout.trim() ? 1 : 0) +
+    (colBloom.trim() ? 1 : 0);
+
+  const clearAllFilters = () => {
+    setFilter('all');
+    setSearch('');
+    setColVariety('');
+    setColVendor('');
+    setColLeftover('');
+    setColViableYear('all');
+    setColCost('');
+    setColGerm('');
+    setColSprout('');
+    setColBloom('');
+  };
+
+  const toggleSort = (col: SortColumn) => {
+    if (sortCol !== col) {
+      setSortCol(col);
+      setSortDir('asc');
+    } else if (sortDir === 'asc') {
+      setSortDir('desc');
+    } else {
+      setSortCol(null);
+      setSortDir('asc');
+    }
+  };
+
+  const getAriaSort = (col: SortColumn): 'ascending' | 'descending' | 'none' => {
+    if (sortCol !== col) return 'none';
+    return sortDir === 'asc' ? 'ascending' : 'descending';
+  };
+
+  const renderSortIcon = (col: SortColumn) => {
+    if (sortCol !== col) {
+      return <ArrowUpDown className="w-3.5 h-3.5 text-[#9CA3AF] shrink-0" />;
+    }
+    return sortDir === 'asc' ? (
+      <ArrowUp className="w-3.5 h-3.5 text-[#1B4332] shrink-0" />
+    ) : (
+      <ArrowDown className="w-3.5 h-3.5 text-[#1B4332] shrink-0" />
+    );
+  };
 
   const openNew = () => {
     setEditing(null);
@@ -209,29 +468,24 @@ export function InventoryView({
         'Storage',
         'Status',
       ],
-      filteredLots.map((lot) => {
-        const v = varMap.get(lot.varietyId);
-        const st = statsMap.get(lot.varietyId);
-        const seed = isSeedItem(v);
-        return [
-          getItemTypeMeta(v?.itemType).label,
-          v?.cropType || '',
-          v?.name || '',
-          v?.color || '',
-          vndMap.get(lot.vendorId)?.name || '',
-          lot.lotCode,
-          lot.seasonYear,
-          lot.originalSeeds,
-          lot.leftoverSeeds,
-          lot.viabilityYear,
-          (lot.costPerSeedCents / 100).toFixed(4),
-          seed ? st?.avgGermPct ?? v?.defaultGermPct ?? '' : '',
-          seed ? st?.avgDaysToSprout ?? '' : '',
-          st?.avgDaysToBloom ?? '',
-          lot.storageLocation,
-          lot.status,
-        ];
-      })
+      displayedLots.map(({ lot, variety: v, vendorName, itemMeta, germPct, daysToSprout, daysToBloom }) => [
+        itemMeta.label,
+        v?.cropType || '',
+        v?.name || '',
+        v?.color || '',
+        vendorName === 'Unknown' ? '' : vendorName,
+        lot.lotCode,
+        lot.seasonYear,
+        lot.originalSeeds,
+        lot.leftoverSeeds,
+        lot.viabilityYear,
+        (lot.costPerSeedCents / 100).toFixed(4),
+        germPct ?? '',
+        daysToSprout ?? '',
+        daysToBloom ?? '',
+        lot.storageLocation,
+        lot.status,
+      ])
     );
   };
 
@@ -261,7 +515,7 @@ export function InventoryView({
         <div className="flex items-center gap-2">
           <button
             type="button"
-            disabled={filteredLots.length === 0}
+            disabled={displayedLots.length === 0}
             onClick={handleExportCsv}
             className="px-3.5 py-2 text-sm font-medium text-[#111827] bg-white border border-[#D1D5DB] rounded-md hover:bg-[#F9FAFB] cursor-pointer whitespace-nowrap inline-flex items-center gap-1.5 disabled:opacity-50"
           >
@@ -281,7 +535,7 @@ export function InventoryView({
       </div>
 
       {/* Filters */}
-      <div className="flex flex-wrap items-center justify-between gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-[#EAECEF] rounded-md">
           {(
             [
@@ -308,24 +562,53 @@ export function InventoryView({
           ))}
         </div>
 
-        <input
-          type="search"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          placeholder="Search type, variety, color, lot…"
-          className="h-9 w-64 px-3 text-sm bg-white border border-[#D1D5DB] rounded-md text-[#111827] placeholder:text-[#9CA3AF]"
-        />
+        <div className="flex flex-wrap items-center gap-2">
+          {seedLots.length > 0 && (
+            <span className="text-xs text-[#6B7280] font-mono tabular-nums mr-1">
+              {displayedLots.length} of {seedLots.length}
+            </span>
+          )}
+          {activeFilterCount > 0 && (
+            <button
+              type="button"
+              onClick={clearAllFilters}
+              className="h-9 px-3 text-xs font-medium text-[#4B5563] bg-white border border-[#D1D5DB] rounded-md hover:bg-[#F9FAFB] hover:text-[#111827] cursor-pointer whitespace-nowrap inline-flex items-center gap-1.5"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              Clear filters
+            </button>
+          )}
+          {seedLots.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowColFilters((prev) => !prev)}
+              aria-pressed={showColFilters}
+              className={`h-9 px-3 text-xs font-medium border rounded-md cursor-pointer whitespace-nowrap inline-flex items-center gap-1.5 transition-colors ${
+                showColFilters
+                  ? 'bg-[#E9F2EE] border-[#1B4332]/30 text-[#1B4332]'
+                  : 'bg-white border-[#D1D5DB] text-[#4B5563] hover:bg-[#F9FAFB]'
+              }`}
+            >
+              <Filter className="w-3.5 h-3.5" />
+              Column filters
+            </button>
+          )}
+          <input
+            type="search"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search type, variety, color, lot…"
+            className="h-9 w-64 px-3 text-sm bg-white border border-[#D1D5DB] rounded-md text-[#111827] placeholder:text-[#9CA3AF]"
+          />
+        </div>
       </div>
 
-      {filteredLots.length === 0 ? (
+      {seedLots.length === 0 ? (
         <div className="bg-white border border-[#E5E7EB] rounded-lg p-12 text-center">
-          <h2 className="text-base font-semibold text-[#111827]">
-            {seedLots.length === 0 ? 'No seed lots recorded yet' : 'No seed lots match this filter'}
-          </h2>
+          <h2 className="text-base font-semibold text-[#111827]">No seed lots recorded yet</h2>
           <p className="text-sm text-[#4B5563] mt-1 max-w-md mx-auto">
-            {seedLots.length === 0
-              ? 'Seed lots are created automatically when you import a Google Sheet or mark a purchase order as received, or you can add one manually.'
-              : 'Clear your search or choose another status filter.'}
+            Seed lots are created automatically when you import a Google Sheet or mark a purchase
+            order as received, or you can add one manually.
           </p>
         </div>
       ) : (
@@ -333,101 +616,345 @@ export function InventoryView({
           <table className="w-full text-left border-collapse">
             <thead>
               <tr className="border-b border-[#E5E7EB] bg-[#F9FAFB] text-xs font-medium text-[#4B5563]">
-                <th className="py-2.5 px-4">Variety</th>
-                <th className="py-2.5 px-4">Vendor / Lot</th>
-                <th className="py-2.5 px-4 text-right">Leftover</th>
-                <th className="py-2.5 px-4 text-right">Viable Thru</th>
-                <th className="py-2.5 px-4 text-right">Cost / Unit</th>
-                <th className="py-2.5 px-4 text-right">Germ %</th>
-                <th className="py-2.5 px-4 text-right">Sprout</th>
-                <th className="py-2.5 px-4 text-right">Bloom</th>
-                <th className="py-2.5 px-4">Status</th>
-                <th className="py-2.5 px-4 text-right">Actions</th>
+                <th className="py-2.5 px-3" aria-sort={getAriaSort('variety')}>
+                  <button
+                    type="button"
+                    onClick={() => toggleSort('variety')}
+                    className={`inline-flex items-center gap-1 cursor-pointer whitespace-nowrap hover:text-[#111827] ${
+                      sortCol === 'variety' ? 'text-[#111827]' : ''
+                    }`}
+                  >
+                    Variety
+                    {renderSortIcon('variety')}
+                  </button>
+                </th>
+                <th className="py-2.5 px-3" aria-sort={getAriaSort('vendor')}>
+                  <button
+                    type="button"
+                    onClick={() => toggleSort('vendor')}
+                    className={`inline-flex items-center gap-1 cursor-pointer whitespace-nowrap hover:text-[#111827] ${
+                      sortCol === 'vendor' ? 'text-[#111827]' : ''
+                    }`}
+                  >
+                    Vendor / Lot
+                    {renderSortIcon('vendor')}
+                  </button>
+                </th>
+                <th className="py-2.5 px-3 text-right" aria-sort={getAriaSort('leftover')}>
+                  <button
+                    type="button"
+                    onClick={() => toggleSort('leftover')}
+                    className={`inline-flex items-center justify-end gap-1 cursor-pointer whitespace-nowrap hover:text-[#111827] ${
+                      sortCol === 'leftover' ? 'text-[#111827]' : ''
+                    }`}
+                  >
+                    Leftover
+                    {renderSortIcon('leftover')}
+                  </button>
+                </th>
+                <th className="py-2.5 px-3 text-right" aria-sort={getAriaSort('viabilityYear')}>
+                  <button
+                    type="button"
+                    onClick={() => toggleSort('viabilityYear')}
+                    className={`inline-flex items-center justify-end gap-1 cursor-pointer whitespace-nowrap hover:text-[#111827] ${
+                      sortCol === 'viabilityYear' ? 'text-[#111827]' : ''
+                    }`}
+                  >
+                    Viable Thru
+                    {renderSortIcon('viabilityYear')}
+                  </button>
+                </th>
+                <th className="py-2.5 px-3 text-right" aria-sort={getAriaSort('costPerUnit')}>
+                  <button
+                    type="button"
+                    onClick={() => toggleSort('costPerUnit')}
+                    className={`inline-flex items-center justify-end gap-1 cursor-pointer whitespace-nowrap hover:text-[#111827] ${
+                      sortCol === 'costPerUnit' ? 'text-[#111827]' : ''
+                    }`}
+                  >
+                    Cost / Unit
+                    {renderSortIcon('costPerUnit')}
+                  </button>
+                </th>
+                <th className="py-2.5 px-3 text-right" aria-sort={getAriaSort('germPct')}>
+                  <button
+                    type="button"
+                    onClick={() => toggleSort('germPct')}
+                    className={`inline-flex items-center justify-end gap-1 cursor-pointer whitespace-nowrap hover:text-[#111827] ${
+                      sortCol === 'germPct' ? 'text-[#111827]' : ''
+                    }`}
+                  >
+                    Germ %
+                    {renderSortIcon('germPct')}
+                  </button>
+                </th>
+                <th className="py-2.5 px-3 text-right" aria-sort={getAriaSort('daysToSprout')}>
+                  <button
+                    type="button"
+                    onClick={() => toggleSort('daysToSprout')}
+                    className={`inline-flex items-center justify-end gap-1 cursor-pointer whitespace-nowrap hover:text-[#111827] ${
+                      sortCol === 'daysToSprout' ? 'text-[#111827]' : ''
+                    }`}
+                  >
+                    Sprout
+                    {renderSortIcon('daysToSprout')}
+                  </button>
+                </th>
+                <th className="py-2.5 px-3 text-right" aria-sort={getAriaSort('daysToBloom')}>
+                  <button
+                    type="button"
+                    onClick={() => toggleSort('daysToBloom')}
+                    className={`inline-flex items-center justify-end gap-1 cursor-pointer whitespace-nowrap hover:text-[#111827] ${
+                      sortCol === 'daysToBloom' ? 'text-[#111827]' : ''
+                    }`}
+                  >
+                    Bloom
+                    {renderSortIcon('daysToBloom')}
+                  </button>
+                </th>
+                <th className="py-2.5 px-3" aria-sort={getAriaSort('status')}>
+                  <button
+                    type="button"
+                    onClick={() => toggleSort('status')}
+                    className={`inline-flex items-center gap-1 cursor-pointer whitespace-nowrap hover:text-[#111827] ${
+                      sortCol === 'status' ? 'text-[#111827]' : ''
+                    }`}
+                  >
+                    Status
+                    {renderSortIcon('status')}
+                  </button>
+                </th>
+                <th className="py-2.5 px-3 text-right">Actions</th>
               </tr>
+
+              {showColFilters && (
+                <tr className="border-b border-[#E5E7EB] bg-white text-xs">
+                  <th className="py-1.5 px-3 font-normal">
+                    <input
+                      type="text"
+                      value={colVariety}
+                      onChange={(e) => setColVariety(e.target.value)}
+                      placeholder="Filter variety…"
+                      aria-label="Filter variety column"
+                      className="h-7 w-full min-w-[120px] px-2 text-xs bg-white border border-[#D1D5DB] rounded text-[#111827] placeholder:text-[#9CA3AF] focus:outline-none focus:border-[#1B4332]"
+                    />
+                  </th>
+                  <th className="py-1.5 px-3 font-normal">
+                    <input
+                      type="text"
+                      value={colVendor}
+                      onChange={(e) => setColVendor(e.target.value)}
+                      placeholder="Vendor / lot…"
+                      aria-label="Filter vendor or lot column"
+                      className="h-7 w-full min-w-[110px] px-2 text-xs bg-white border border-[#D1D5DB] rounded text-[#111827] placeholder:text-[#9CA3AF] focus:outline-none focus:border-[#1B4332]"
+                    />
+                  </th>
+                  <th className="py-1.5 px-3 font-normal text-right">
+                    <input
+                      type="text"
+                      value={colLeftover}
+                      onChange={(e) => setColLeftover(e.target.value)}
+                      placeholder="≥ min"
+                      title="Examples: 100 (≥100), <50, 10-100"
+                      aria-label="Filter leftover count"
+                      className="h-7 w-20 px-2 text-xs text-right font-mono tabular-nums bg-white border border-[#D1D5DB] rounded text-[#111827] placeholder:text-[#9CA3AF] focus:outline-none focus:border-[#1B4332]"
+                    />
+                  </th>
+                  <th className="py-1.5 px-3 font-normal text-right">
+                    <select
+                      value={colViableYear}
+                      onChange={(e) => setColViableYear(e.target.value)}
+                      aria-label="Filter viability year"
+                      className="h-7 w-20 px-1.5 text-xs font-mono tabular-nums bg-white border border-[#D1D5DB] rounded text-[#111827] focus:outline-none focus:border-[#1B4332]"
+                    >
+                      <option value="all">All</option>
+                      {availableViableYears.map((yr) => (
+                        <option key={yr} value={String(yr)}>
+                          {yr}
+                        </option>
+                      ))}
+                    </select>
+                  </th>
+                  <th className="py-1.5 px-3 font-normal text-right">
+                    <input
+                      type="text"
+                      value={colCost}
+                      onChange={(e) => setColCost(e.target.value)}
+                      placeholder="≤ $"
+                      title="Examples: 0.05 (≤$0.05), >0.10, 0.02-0.08"
+                      aria-label="Filter cost per unit"
+                      className="h-7 w-20 px-2 text-xs text-right font-mono tabular-nums bg-white border border-[#D1D5DB] rounded text-[#111827] placeholder:text-[#9CA3AF] focus:outline-none focus:border-[#1B4332]"
+                    />
+                  </th>
+                  <th className="py-1.5 px-3 font-normal text-right">
+                    <input
+                      type="text"
+                      value={colGerm}
+                      onChange={(e) => setColGerm(e.target.value)}
+                      placeholder="≥ %"
+                      title="Examples: 80 (≥80%), <70, 75-95"
+                      aria-label="Filter germination percentage"
+                      className="h-7 w-16 px-2 text-xs text-right font-mono tabular-nums bg-white border border-[#D1D5DB] rounded text-[#111827] placeholder:text-[#9CA3AF] focus:outline-none focus:border-[#1B4332]"
+                    />
+                  </th>
+                  <th className="py-1.5 px-3 font-normal text-right">
+                    <input
+                      type="text"
+                      value={colSprout}
+                      onChange={(e) => setColSprout(e.target.value)}
+                      placeholder="≤ d"
+                      title="Examples: 14 (≤14d), >7, 7-14"
+                      aria-label="Filter days to sprout"
+                      className="h-7 w-16 px-2 text-xs text-right font-mono tabular-nums bg-white border border-[#D1D5DB] rounded text-[#111827] placeholder:text-[#9CA3AF] focus:outline-none focus:border-[#1B4332]"
+                    />
+                  </th>
+                  <th className="py-1.5 px-3 font-normal text-right">
+                    <input
+                      type="text"
+                      value={colBloom}
+                      onChange={(e) => setColBloom(e.target.value)}
+                      placeholder="≤ d"
+                      title="Examples: 90 (≤90d), 60-90"
+                      aria-label="Filter days to bloom"
+                      className="h-7 w-16 px-2 text-xs text-right font-mono tabular-nums bg-white border border-[#D1D5DB] rounded text-[#111827] placeholder:text-[#9CA3AF] focus:outline-none focus:border-[#1B4332]"
+                    />
+                  </th>
+                  <th className="py-1.5 px-3 font-normal">
+                    <select
+                      value={filter}
+                      onChange={(e) => setFilter(e.target.value as 'all' | LotStatus)}
+                      aria-label="Filter status column"
+                      className="h-7 w-full min-w-[96px] px-1.5 text-xs bg-white border border-[#D1D5DB] rounded text-[#111827] focus:outline-none focus:border-[#1B4332]"
+                    >
+                      <option value="all">All</option>
+                      <option value="active">Active</option>
+                      <option value="low">Low Stock</option>
+                      <option value="expiring">Expiring Soon</option>
+                      <option value="expired">Expired</option>
+                      <option value="empty">Empty</option>
+                    </select>
+                  </th>
+                  <th className="py-1.5 px-3 font-normal text-right">
+                    {activeFilterCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={clearAllFilters}
+                        className="text-[11px] font-medium text-[#1B4332] hover:underline cursor-pointer whitespace-nowrap"
+                      >
+                        Reset
+                      </button>
+                    )}
+                  </th>
+                </tr>
+              )}
             </thead>
             <tbody className="divide-y divide-[#E5E7EB] text-sm">
-              {filteredLots.map((lot) => {
-                const v = varMap.get(lot.varietyId);
-                const vnd = vndMap.get(lot.vendorId);
-                const st = statsMap.get(lot.varietyId);
-                const seed = isSeedItem(v);
-                const itemMeta = getItemTypeMeta(v?.itemType);
-                const statusMeta = STATUS_LABEL[lot.status];
-                return (
-                  <tr key={lot.id} className="hover:bg-[#F9FAFB]">
-                    <td className="py-2.5 px-4">
-                      <div className="font-medium text-[#111827]">
-                        {formatVarietyLabel(v)}
-                      </div>
-                      <div className="text-xs text-[#6B7280]">
-                        {!seed && `${itemMeta.label} · `}
-                        {lot.storageLocation || '—'} · {lot.seasonYear}
-                      </div>
-                    </td>
-                    <td className="py-2.5 px-4">
-                      <div className="text-[#374151]">{vnd?.name || 'Unknown'}</div>
-                      <div className="text-xs font-mono text-[#6B7280]">{lot.lotCode || '—'}</div>
-                    </td>
-                    <td className="py-2.5 px-4 text-right font-mono tabular-nums text-[#111827]">
-                      {formatNumber(lot.leftoverSeeds)}
-                      <span className="text-xs text-[#9CA3AF]">
-                        /{formatNumber(lot.originalSeeds)}
-                      </span>
-                    </td>
-                    <td className="py-2.5 px-4 text-right font-mono tabular-nums text-[#374151]">
-                      {lot.viabilityYear}
-                    </td>
-                    <td className="py-2.5 px-4 text-right font-mono tabular-nums text-[#374151]">
-                      {formatCostPerSeed(lot.costPerSeedCents)}
-                    </td>
-                    <td className="py-2.5 px-4 text-right font-mono tabular-nums text-[#374151]">
-                      {seed ? `${st?.avgGermPct ?? v?.defaultGermPct ?? '—'}%` : '—'}
-                    </td>
-                    <td className="py-2.5 px-4 text-right font-mono tabular-nums text-[#4B5563]">
-                      {seed && st?.avgDaysToSprout !== null && st?.avgDaysToSprout !== undefined
-                        ? `${st.avgDaysToSprout}d`
-                        : '—'}
-                    </td>
-                    <td className="py-2.5 px-4 text-right font-mono tabular-nums text-[#4B5563]">
-                      {st?.avgDaysToBloom !== null && st?.avgDaysToBloom !== undefined
-                        ? `${st.avgDaysToBloom}d`
-                        : '—'}
-                    </td>
-                    <td className={`py-2.5 px-4 text-xs font-medium whitespace-nowrap ${statusMeta.className}`}>
-                      {statusMeta.text}
-                    </td>
-                    <td className="py-2.5 px-4 text-right whitespace-nowrap">
-                      <button
-                        type="button"
-                        onClick={() => onLogSowing(lot.id)}
-                        className="p-1.5 text-[#1B4332] hover:bg-[#E9F2EE] rounded cursor-pointer"
-                        title="Log sowing / germination"
-                        aria-label="Log sowing"
-                      >
-                        <Sprout className="w-4 h-4" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => openEdit(lot)}
-                        className="p-1.5 text-[#4B5563] hover:text-[#111827] cursor-pointer ml-0.5"
-                        aria-label="Edit lot"
-                      >
-                        <Edit3 className="w-4 h-4" />
-                      </button>
-                      {isOwner && (
-                        <button
-                          type="button"
-                          onClick={() => setDeleteTarget(lot)}
-                          className="p-1.5 text-[#6B7280] hover:text-[#DC2626] cursor-pointer ml-0.5"
-                          aria-label="Delete lot"
+              {displayedLots.length === 0 ? (
+                <tr>
+                  <td colSpan={10} className="py-12 px-4 text-center">
+                    <p className="text-sm font-medium text-[#111827]">
+                      No seed lots match these filters
+                    </p>
+                    <p className="text-xs text-[#6B7280] mt-1">
+                      Adjust a column filter or reset all filters to view your full inventory.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={clearAllFilters}
+                      className="mt-3 px-3 py-1.5 text-xs font-medium text-[#1B4332] bg-[#E9F2EE] rounded-md hover:bg-[#D8EAE2] cursor-pointer"
+                    >
+                      Clear all filters
+                    </button>
+                  </td>
+                </tr>
+              ) : (
+                displayedLots.map(
+                  ({
+                    lot,
+                    vendorName,
+                    itemMeta,
+                    isSeed,
+                    varietyLabel,
+                    germPct,
+                    daysToSprout,
+                    daysToBloom,
+                  }) => {
+                    const statusMeta = STATUS_LABEL[lot.status];
+                    return (
+                      <tr key={lot.id} className="hover:bg-[#F9FAFB]">
+                        <td className="py-2.5 px-3">
+                          <div className="font-medium text-[#111827]">{varietyLabel}</div>
+                          <div className="text-xs text-[#6B7280]">
+                            {!isSeed && `${itemMeta.label} · `}
+                            {lot.storageLocation || '—'} · {lot.seasonYear}
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-3">
+                          <div className="text-[#374151]">{vendorName}</div>
+                          <div className="text-xs font-mono text-[#6B7280]">
+                            {lot.lotCode || '—'}
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[#111827]">
+                          {formatNumber(lot.leftoverSeeds)}
+                          <span className="text-xs text-[#9CA3AF]">
+                            /{formatNumber(lot.originalSeeds)}
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[#374151]">
+                          {lot.viabilityYear}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[#374151]">
+                          {formatCostPerSeed(lot.costPerSeedCents)}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[#374151]">
+                          {germPct !== null ? `${germPct}%` : '—'}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[#4B5563]">
+                          {daysToSprout !== null ? `${daysToSprout}d` : '—'}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[#4B5563]">
+                          {daysToBloom !== null ? `${daysToBloom}d` : '—'}
+                        </td>
+                        <td
+                          className={`py-2.5 px-3 text-xs font-medium whitespace-nowrap ${statusMeta.className}`}
                         >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      )}
-                    </td>
-                  </tr>
-                );
-              })}
+                          {statusMeta.text}
+                        </td>
+                        <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => onLogSowing(lot.id)}
+                            className="p-1.5 text-[#1B4332] hover:bg-[#E9F2EE] rounded cursor-pointer"
+                            title="Log sowing / germination"
+                            aria-label="Log sowing"
+                          >
+                            <Sprout className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openEdit(lot)}
+                            className="p-1.5 text-[#4B5563] hover:text-[#111827] cursor-pointer ml-0.5"
+                            aria-label="Edit lot"
+                          >
+                            <Edit3 className="w-4 h-4" />
+                          </button>
+                          {isOwner && (
+                            <button
+                              type="button"
+                              onClick={() => setDeleteTarget(lot)}
+                              className="p-1.5 text-[#6B7280] hover:text-[#DC2626] cursor-pointer ml-0.5"
+                              aria-label="Delete lot"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  }
+                )
+              )}
             </tbody>
           </table>
         </div>
