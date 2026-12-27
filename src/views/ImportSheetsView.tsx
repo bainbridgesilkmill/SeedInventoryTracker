@@ -3,6 +3,7 @@ import {
   AlertCircle,
   CheckCircle2,
   FileSpreadsheet,
+  Layers,
   Loader2,
   RefreshCw,
 } from 'lucide-react';
@@ -22,7 +23,6 @@ import {
   formatCurrency,
   parseDollarsToCents,
   parsePositiveInt,
-  varietyDedupeKey,
 } from '../lib/format';
 import { commitSheetImport, SheetImportRow } from '../lib/workspaceStore';
 import {
@@ -64,6 +64,200 @@ const FIELD_META: { field: MappingField; label: string; required?: boolean; hint
   { field: 'notes', label: 'Notes', hint: 'Optional' },
 ];
 
+interface ParsedTabResult {
+  validRows: SheetImportRow[];
+  duplicateCount: number;
+  skippedCount: number;
+  missingRequired: string[];
+}
+
+interface ScannedTab {
+  sheetId: number;
+  title: string;
+  vendorName: string;
+  headerRowIdx: number;
+  rowCount: number;
+  rawRows: string[][];
+  mapping: ColumnMapping;
+  selected: boolean;
+}
+
+function normKeyPart(value: string | undefined): string {
+  return (value || '').trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+function makeQuoteDupKey(
+  cropType: string | undefined,
+  varietyName: string,
+  color: string | undefined,
+  vendorName: string,
+  seasonYear: number,
+  seedsPerPack: number,
+  priceCents: number
+): string {
+  return [
+    normKeyPart(cropType),
+    normKeyPart(varietyName),
+    normKeyPart(color),
+    normKeyPart(vendorName),
+    seasonYear,
+    seedsPerPack,
+    priceCents,
+  ].join('|');
+}
+
+function deriveTabMapping(
+  tabHeaders: string[],
+  templateHeaders: string[],
+  templateMapping: ColumnMapping
+): ColumnMapping {
+  const normalizedTab = tabHeaders.map((h) => h.trim().toLowerCase());
+  const guessed = guessColumnMapping(tabHeaders);
+  const result: ColumnMapping = {};
+
+  for (const [field, tplIdx] of Object.entries(templateMapping) as [MappingField, number][]) {
+    if (tplIdx === undefined) continue;
+    const tplName = (templateHeaders[tplIdx] || '').trim().toLowerCase();
+    if (tplName) {
+      const matchIdx = normalizedTab.indexOf(tplName);
+      if (matchIdx !== -1) {
+        result[field] = matchIdx;
+        continue;
+      }
+    }
+    if (tplIdx < tabHeaders.length && tabHeaders.length === templateHeaders.length) {
+      result[field] = tplIdx;
+    }
+  }
+
+  const tplHeaderSet = new Set(
+    templateHeaders.map((h) => h.trim().toLowerCase()).filter(Boolean)
+  );
+  for (const [field, guessIdx] of Object.entries(guessed) as [MappingField, number][]) {
+    if (result[field] !== undefined) continue;
+    const guessHeaderName = (tabHeaders[guessIdx] || '').trim().toLowerCase();
+    if (templateMapping[field] === undefined && tplHeaderSet.has(guessHeaderName)) {
+      continue;
+    }
+    result[field] = guessIdx;
+  }
+
+  return result;
+}
+
+function parseTabRows(params: {
+  dataRows: string[][];
+  mapping: ColumnMapping;
+  vendorMode: 'column' | 'tab';
+  tabVendorName: string;
+  defaultYear: string;
+  defaultSeeds: string;
+  existingQuoteKeys: Set<string>;
+  seenBatchKeys?: Set<string>;
+}): ParsedTabResult {
+  const {
+    dataRows,
+    mapping,
+    vendorMode,
+    tabVendorName,
+    defaultYear,
+    defaultSeeds,
+    existingQuoteKeys,
+    seenBatchKeys,
+  } = params;
+  const effectiveTabVendor = tabVendorName.trim();
+  const hasPlantNameMapping = mapping.variety !== undefined || mapping.cropType !== undefined;
+  const hasVendor =
+    vendorMode === 'tab' ? effectiveTabVendor.length > 0 : mapping.vendor !== undefined;
+  const missingRequired: string[] = [];
+  if (!hasPlantNameMapping) missingRequired.push('Type / Variety');
+  if (mapping.price === undefined) missingRequired.push('Price');
+  if (!hasVendor) missingRequired.push(vendorMode === 'tab' ? 'Tab vendor name' : 'Vendor');
+
+  if (missingRequired.length > 0) {
+    return { validRows: [], duplicateCount: 0, skippedCount: 0, missingRequired };
+  }
+
+  const validRows: SheetImportRow[] = [];
+  let duplicateCount = 0;
+  let skippedCount = 0;
+  const fallbackYear = parsePositiveInt(defaultYear, new Date().getFullYear() - 1);
+  const fallbackSeeds = Math.max(1, parsePositiveInt(defaultSeeds, 100));
+
+  for (const row of dataRows) {
+    const get = (field: MappingField) => {
+      const idx = mapping[field];
+      return idx === undefined ? '' : (row[idx] ?? '').trim();
+    };
+    const cropType = get('cropType');
+    const rawVariety = get('variety');
+    const color = get('color');
+    const varietyName = rawVariety || cropType;
+    const vendorName =
+      vendorMode === 'tab' ? effectiveTabVendor : get('vendor') || effectiveTabVendor;
+    const priceRaw = get('price');
+    if (!varietyName || !vendorName || !priceRaw) {
+      if (row.some((c) => c.trim().length > 0)) skippedCount++;
+      continue;
+    }
+
+    const packLabel = get('packLabel');
+    const seedsExplicit = parsePositiveInt(get('seedsPerPack'), 0);
+    const seedsParsed =
+      seedsExplicit > 0
+        ? seedsExplicit
+        : extractSeedCountFromPackLabel(packLabel) || fallbackSeeds;
+    const quantity = Math.max(1, parsePositiveInt(get('quantity'), 1));
+    const priceCents = parseDollarsToCents(priceRaw);
+    const shippingCents = parseDollarsToCents(get('shipping'));
+    const yrRaw = get('seasonYear');
+    const yrMatch = yrRaw.match(/\b(20\d{2})\b/);
+    const seasonYear = yrMatch ? Number.parseInt(yrMatch[1], 10) : fallbackYear;
+    const orderDate = get('orderDate');
+    const germRaw = get('germPct');
+    const germVal = germRaw ? Number.parseFloat(germRaw.replace(/[^0-9.]/g, '')) : NaN;
+    const germPct = Number.isFinite(germVal) && germVal > 0 && germVal <= 100 ? germVal : null;
+    const sproutVal = parsePositiveInt(get('daysToSprout'), 0);
+    const bloomVal = parsePositiveInt(get('daysToBloom'), 0);
+
+    const dupKey = makeQuoteDupKey(
+      cropType,
+      varietyName,
+      color,
+      vendorName,
+      seasonYear,
+      seedsParsed,
+      priceCents
+    );
+    if (existingQuoteKeys.has(dupKey) || seenBatchKeys?.has(dupKey)) {
+      duplicateCount++;
+      continue;
+    }
+    seenBatchKeys?.add(dupKey);
+
+    validRows.push({
+      cropType,
+      varietyName,
+      color,
+      category: get('category') || 'Cut Flower — Annual',
+      vendorName,
+      packLabel: packLabel || `${seedsParsed} seeds`,
+      seedsPerPack: seedsParsed,
+      quantity,
+      priceCents,
+      shippingCents,
+      seasonYear,
+      orderDate: /^\d{4}-\d{2}-\d{2}$/.test(orderDate) ? orderDate : `${seasonYear}-01-15`,
+      germPct,
+      daysToSprout: sproutVal > 0 ? sproutVal : null,
+      daysToBloom: bloomVal > 0 ? bloomVal : null,
+      notes: get('notes'),
+    });
+  }
+
+  return { validRows, duplicateCount, skippedCount, missingRequired: [] };
+}
+
 export function ImportSheetsView({
   workspace,
   userId,
@@ -91,6 +285,9 @@ export function ImportSheetsView({
   const [needsReconnect, setNeedsReconnect] = useState(false);
   const [committing, setCommitting] = useState(false);
   const [resultMsg, setResultMsg] = useState<string | null>(null);
+  const [scanningAll, setScanningAll] = useState(false);
+  const [scanProgress, setScanProgress] = useState('');
+  const [scannedTabs, setScannedTabs] = useState<ScannedTab[] | null>(null);
 
   const ensureToken = async (): Promise<string | null> => {
     const existing = getAccessToken();
@@ -113,6 +310,7 @@ export function ImportSheetsView({
 
     setLoadingMeta(true);
     setNeedsReconnect(false);
+    setScannedTabs(null);
     try {
       const loaded = await fetchSpreadsheetMeta(id, token);
       setMeta(loaded);
@@ -183,93 +381,141 @@ export function ImportSheetsView({
   const dataRows = useMemo(() => rawRows.slice(headerRowIdx + 1), [rawRows, headerRowIdx]);
 
   const existingQuoteKeys = useMemo(() => {
-    const varMap = new Map(
-      varieties.map((v) => [v.id, varietyDedupeKey(v.cropType, v.name, v.color)])
-    );
-    const vndMap = new Map(vendors.map((v) => [v.id, v.name.trim().toLowerCase()]));
+    const varMap = new Map(varieties.map((v) => [v.id, v]));
+    const vndMap = new Map(vendors.map((v) => [v.id, v.name]));
     return new Set(
-      quotes.map(
-        (q) =>
-          `${varMap.get(q.varietyId) || ''}|${vndMap.get(q.vendorId) || ''}|${q.seasonYear}|${q.seedsPerPack}|${q.priceCents}`
-      )
+      quotes.map((q) => {
+        const v = varMap.get(q.varietyId);
+        return makeQuoteDupKey(
+          v?.cropType,
+          v?.name || '',
+          v?.color,
+          vndMap.get(q.vendorId) || '',
+          q.seasonYear,
+          q.seedsPerPack,
+          q.priceCents
+        );
+      })
     );
   }, [quotes, varieties, vendors]);
 
   const effectiveTabVendor = tabVendorName.trim();
   const hasPlantNameMapping = mapping.variety !== undefined || mapping.cropType !== undefined;
 
-  const parsedPreview = useMemo(() => {
-    const hasVendor =
-      vendorMode === 'tab' ? effectiveTabVendor.length > 0 : mapping.vendor !== undefined;
-    if (!hasPlantNameMapping || !hasVendor || mapping.price === undefined) {
-      return { validRows: [] as SheetImportRow[], duplicateCount: 0, skippedCount: 0 };
-    }
-    const validRows: SheetImportRow[] = [];
-    let duplicateCount = 0;
-    let skippedCount = 0;
-    const fallbackYear = parsePositiveInt(defaultYear, new Date().getFullYear() - 1);
-    const fallbackSeeds = Math.max(1, parsePositiveInt(defaultSeeds, 100));
+  const parsedPreview = useMemo(
+    () =>
+      parseTabRows({
+        dataRows,
+        mapping,
+        vendorMode,
+        tabVendorName: effectiveTabVendor,
+        defaultYear,
+        defaultSeeds,
+        existingQuoteKeys,
+      }),
+    [dataRows, mapping, vendorMode, effectiveTabVendor, defaultYear, defaultSeeds, existingQuoteKeys]
+  );
 
-    for (const row of dataRows) {
-      const get = (field: MappingField) => {
-        const idx = mapping[field];
-        return idx === undefined ? '' : (row[idx] ?? '').trim();
-      };
-      const cropType = get('cropType');
-      const rawVariety = get('variety');
-      const color = get('color');
-      const varietyName = rawVariety || cropType;
-      const vendorName =
-        vendorMode === 'tab' ? effectiveTabVendor : get('vendor') || effectiveTabVendor;
-      const priceRaw = get('price');
-      if (!varietyName || !vendorName || !priceRaw) {
-        if (row.some((c) => c.trim().length > 0)) skippedCount++;
-        continue;
-      }
-
-      const packLabel = get('packLabel');
-      const seedsExplicit = parsePositiveInt(get('seedsPerPack'), 0);
-      const seedsParsed = seedsExplicit > 0 ? seedsExplicit : extractSeedCountFromPackLabel(packLabel) || fallbackSeeds;
-      const quantity = Math.max(1, parsePositiveInt(get('quantity'), 1));
-      const priceCents = parseDollarsToCents(priceRaw);
-      const shippingCents = parseDollarsToCents(get('shipping'));
-      const yrRaw = get('seasonYear');
-      const yrMatch = yrRaw.match(/\b(20\d{2})\b/);
-      const seasonYear = yrMatch ? Number.parseInt(yrMatch[1], 10) : fallbackYear;
-      const orderDate = get('orderDate');
-      const germRaw = get('germPct');
-      const germVal = germRaw ? Number.parseFloat(germRaw.replace(/[^0-9.]/g, '')) : NaN;
-      const germPct = Number.isFinite(germVal) && germVal > 0 && germVal <= 100 ? germVal : null;
-      const sproutVal = parsePositiveInt(get('daysToSprout'), 0);
-      const bloomVal = parsePositiveInt(get('daysToBloom'), 0);
-
-      const dupKey = `${varietyDedupeKey(cropType, varietyName, color)}|${vendorName.toLowerCase()}|${seasonYear}|${seedsParsed}|${priceCents}`;
-      if (existingQuoteKeys.has(dupKey)) {
-        duplicateCount++;
-        continue;
-      }
-
-      validRows.push({
-        cropType,
-        varietyName,
-        color,
-        category: get('category') || 'Cut Flower — Annual',
-        vendorName,
-        packLabel: packLabel || `${seedsParsed} seeds`,
-        seedsPerPack: seedsParsed,
-        quantity,
-        priceCents,
-        shippingCents,
-        seasonYear,
-        orderDate: /^\d{4}-\d{2}-\d{2}$/.test(orderDate) ? orderDate : `${seasonYear}-01-15`,
-        germPct,
-        daysToSprout: sproutVal > 0 ? sproutVal : null,
-        daysToBloom: bloomVal > 0 ? bloomVal : null,
-        notes: get('notes'),
+  // Compute live per-tab previews whenever scannedTabs, vendorMode, defaults, or existing quotes change.
+  const scannedPreviews = useMemo(() => {
+    if (!scannedTabs) return [];
+    const seenBatchKeys = new Set<string>();
+    return scannedTabs.map((tab) => {
+      const tabDataRows = tab.rawRows.slice(tab.headerRowIdx + 1);
+      const parsed = parseTabRows({
+        dataRows: tabDataRows,
+        mapping: tab.mapping,
+        vendorMode,
+        tabVendorName: tab.vendorName,
+        defaultYear,
+        defaultSeeds,
+        existingQuoteKeys,
+        seenBatchKeys: tab.selected ? seenBatchKeys : undefined,
       });
+      return { tab, parsed };
+    });
+  }, [scannedTabs, vendorMode, defaultYear, defaultSeeds, existingQuoteKeys]);
+
+  const selectedAllTabRows = useMemo(
+    () =>
+      scannedPreviews
+        .filter(({ tab, parsed }) => tab.selected && parsed.validRows.length > 0)
+        .flatMap(({ parsed }) => parsed.validRows),
+    [scannedPreviews]
+  );
+
+  const selectedAllTabCount = useMemo(
+    () =>
+      scannedPreviews.filter(({ tab, parsed }) => tab.selected && parsed.validRows.length > 0)
+        .length,
+    [scannedPreviews]
+  );
+
+  const handleScanAllTabs = async () => {
+    if (!meta || meta.tabs.length === 0) return;
+    const token = await ensureToken();
+    if (!token) return;
+
+    setScanningAll(true);
+    setError(null);
+    setResultMsg(null);
+    const results: ScannedTab[] = [];
+    const seenBatchKeys = new Set<string>();
+
+    try {
+      for (let i = 0; i < meta.tabs.length; i++) {
+        const t = meta.tabs[i];
+        setScanProgress(`Reading tab ${i + 1} of ${meta.tabs.length}: ${t.title}…`);
+        // Reuse already loaded rows for the active tab to save an API call.
+        const values =
+          t.title === selectedTab && rawRows.length > 0
+            ? rawRows
+            : await fetchSheetValues(meta.spreadsheetId, t.title, token);
+
+        const detectedHeaderIdx = values.length > 0 ? detectHeaderRowIndex(values) : 0;
+        const tabHeaders = values[detectedHeaderIdx] || [];
+        const derivedMapping =
+          t.title === selectedTab
+            ? mapping
+            : tabHeaders.length > 0
+            ? deriveTabMapping(tabHeaders, headers, mapping)
+            : {};
+        const tabVendor =
+          t.title === selectedTab && effectiveTabVendor ? effectiveTabVendor : t.title.trim();
+
+        const preview = parseTabRows({
+          dataRows: values.slice(detectedHeaderIdx + 1),
+          mapping: derivedMapping,
+          vendorMode,
+          tabVendorName: tabVendor,
+          defaultYear,
+          defaultSeeds,
+          existingQuoteKeys,
+          seenBatchKeys,
+        });
+
+        results.push({
+          sheetId: t.sheetId,
+          title: t.title,
+          vendorName: tabVendor,
+          headerRowIdx: detectedHeaderIdx,
+          rowCount: values.length,
+          rawRows: values,
+          mapping: derivedMapping,
+          selected: preview.validRows.length > 0,
+        });
+      }
+      setScannedTabs(results);
+    } catch (err) {
+      if (err instanceof SheetsAuthError) {
+        setNeedsReconnect(true);
+      }
+      setError(err instanceof Error ? err.message : 'Unable to scan all spreadsheet tabs.');
+    } finally {
+      setScanningAll(false);
+      setScanProgress('');
     }
-    return { validRows, duplicateCount, skippedCount };
-  }, [dataRows, mapping, hasPlantNameMapping, vendorMode, effectiveTabVendor, defaultYear, defaultSeeds, existingQuoteKeys]);
+  };
 
   const handleCommit = async () => {
     if (!meta || parsedPreview.validRows.length === 0) return;
@@ -289,11 +535,43 @@ export function ImportSheetsView({
       setResultMsg(
         `Imported from "${selectedTab}": ${summary.ordersAdded} order(s), ${summary.quotesAdded} quote(s), ${summary.vendorsAdded} new vendor(s), ${summary.varietiesAdded} new variety(ies)${
           summary.lotsAdded > 0 ? `, and ${summary.lotsAdded} seed lot(s)` : ''
-        }. Switch to the next tab above to import another vendor.`
+        }. Switch to the next tab above or click Import all tabs.`
       );
       await onImported();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Import failed. Please try again.');
+    } finally {
+      setCommitting(false);
+    }
+  };
+
+  const handleCommitAllTabs = async () => {
+    if (!meta || selectedAllTabRows.length === 0) return;
+    setCommitting(true);
+    setError(null);
+    setResultMsg(null);
+    const totalDupes = scannedPreviews
+      .filter(({ tab }) => tab.selected)
+      .reduce((sum, { parsed }) => sum + parsed.duplicateCount, 0);
+    try {
+      const summary = await commitSheetImport({
+        workspaceId: workspace.id,
+        uid: userId,
+        existingVendors: vendors,
+        existingVarieties: varieties,
+        rows: selectedAllTabRows,
+        sourceName: `${meta.title} (${selectedAllTabCount} tabs)`,
+        createInventoryLots: createLots,
+      });
+      setResultMsg(
+        `Imported ${selectedAllTabCount} tab(s): ${summary.ordersAdded} order(s), ${summary.quotesAdded} quote(s), ${summary.vendorsAdded} new vendor(s), ${summary.varietiesAdded} new variety(ies)${
+          summary.lotsAdded > 0 ? `, and ${summary.lotsAdded} seed lot(s)` : ''
+        }${totalDupes > 0 ? ` (${totalDupes} duplicate row(s) skipped)` : ''}.`
+      );
+      setScannedTabs(null);
+      await onImported();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Multi-tab import failed. Please try again.');
     } finally {
       setCommitting(false);
     }
@@ -453,8 +731,35 @@ export function ImportSheetsView({
                   ))}
                 </select>
               </div>
+              {meta.tabs.length > 1 && (
+                <button
+                  type="button"
+                  onClick={handleScanAllTabs}
+                  disabled={scanningAll || loadingRows || !hasRequiredMappings}
+                  title={
+                    !hasRequiredMappings
+                      ? 'Finish mapping the required columns on this tab first'
+                      : 'Scan every tab using these column settings and skip duplicates'
+                  }
+                  className="h-9 px-3.5 inline-flex items-center gap-1.5 text-sm font-medium text-[#1B4332] bg-[#E9F2EE] rounded-md hover:bg-[#DCECE4] transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50"
+                >
+                  {scanningAll ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Layers className="w-4 h-4" />
+                  )}
+                  {scanningAll ? 'Scanning…' : `Review all ${meta.tabs.length} tabs`}
+                </button>
+              )}
             </div>
           </div>
+
+          {scanProgress && (
+            <p className="text-xs text-[#4B5563] flex items-center gap-2">
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              {scanProgress}
+            </p>
+          )}
 
           {loadingRows ? (
             <div className="py-8 flex items-center justify-center gap-2 text-sm text-[#6B7280]">
@@ -620,16 +925,33 @@ export function ImportSheetsView({
                 {parsedPreview.skippedCount} incomplete skipped
               </p>
             </div>
-            <button
-              type="button"
-              disabled={!hasRequiredMappings || parsedPreview.validRows.length === 0 || committing || role !== 'owner'}
-              onClick={handleCommit}
-              className="px-4 py-2 text-sm font-medium text-white bg-[#1B4332] rounded-md hover:bg-[#2D6A4F] transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50"
-            >
-              {committing
-                ? 'Importing…'
-                : `Import ${parsedPreview.validRows.length} row${parsedPreview.validRows.length === 1 ? '' : 's'}`}
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              {meta.tabs.length > 1 && (
+                <button
+                  type="button"
+                  disabled={!hasRequiredMappings || scanningAll || committing}
+                  onClick={handleScanAllTabs}
+                  className="px-3.5 py-2 text-sm font-medium text-[#1B4332] bg-white border border-[#1B4332]/40 rounded-md hover:bg-[#E9F2EE] transition-colors cursor-pointer whitespace-nowrap inline-flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  {scanningAll ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Layers className="w-4 h-4" />
+                  )}
+                  Import all tabs
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={!hasRequiredMappings || parsedPreview.validRows.length === 0 || committing || role !== 'owner'}
+                onClick={handleCommit}
+                className="px-4 py-2 text-sm font-medium text-white bg-[#1B4332] rounded-md hover:bg-[#2D6A4F] transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50"
+              >
+                {committing
+                  ? 'Importing…'
+                  : `Import ${parsedPreview.validRows.length} row${parsedPreview.validRows.length === 1 ? '' : 's'}`}
+              </button>
+            </div>
           </div>
 
           {!hasRequiredMappings ? (
@@ -702,6 +1024,149 @@ export function ImportSheetsView({
               )}
             </div>
           )}
+        </section>
+      )}
+
+      {/* Step 4: All-Tabs Batch Review & Import */}
+      {meta && scannedTabs && (
+        <section className="bg-white border border-[#E5E7EB] rounded-lg overflow-hidden">
+          <div className="px-6 py-4 flex flex-wrap items-center justify-between gap-4 border-b border-[#E5E7EB]">
+            <div>
+              <h2 className="text-base font-semibold text-[#111827]">
+                All-tabs import review ({scannedTabs.length} tabs)
+              </h2>
+              <p className="text-xs text-[#6B7280] mt-0.5 tabular-nums">
+                {selectedAllTabRows.length} new row{selectedAllTabRows.length === 1 ? '' : 's'}{' '}
+                selected across {selectedAllTabCount} tab{selectedAllTabCount === 1 ? '' : 's'}
+                <span className="mx-1.5">·</span>
+                Duplicates matching already-imported quotes are automatically skipped
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setScannedTabs(null)}
+                disabled={committing}
+                className="px-3 py-2 text-sm font-medium text-[#374151] bg-white border border-[#D1D5DB] rounded-md hover:bg-[#F9FAFB] cursor-pointer whitespace-nowrap"
+              >
+                Close
+              </button>
+              <button
+                type="button"
+                disabled={selectedAllTabRows.length === 0 || committing || role !== 'owner'}
+                onClick={handleCommitAllTabs}
+                className="px-4 py-2 text-sm font-medium text-white bg-[#1B4332] rounded-md hover:bg-[#2D6A4F] transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50"
+              >
+                {committing
+                  ? 'Importing…'
+                  : `Import ${selectedAllTabRows.length} row${
+                      selectedAllTabRows.length === 1 ? '' : 's'
+                    } (${selectedAllTabCount} tab${selectedAllTabCount === 1 ? '' : 's'})`}
+              </button>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-[#E5E7EB] bg-[#F9FAFB] text-xs font-medium text-[#4B5563]">
+                  <th className="py-2.5 px-4 w-10">
+                    <span className="sr-only">Include</span>
+                  </th>
+                  <th className="py-2.5 px-4">Tab</th>
+                  {vendorMode === 'tab' && <th className="py-2.5 px-4">Vendor Name</th>}
+                  <th className="py-2.5 px-4 text-right">Ready</th>
+                  <th className="py-2.5 px-4 text-right">Duplicates Skipped</th>
+                  <th className="py-2.5 px-4 text-right">Incomplete</th>
+                  <th className="py-2.5 px-4">Status</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#E5E7EB] text-sm">
+                {scannedPreviews.map(({ tab, parsed }) => {
+                  const canSelect = parsed.validRows.length > 0;
+                  let statusText = 'Ready to import';
+                  let statusClass = 'text-[#16A34A]';
+                  if (parsed.missingRequired.length > 0) {
+                    statusText = `Missing ${parsed.missingRequired.join(', ')}`;
+                    statusClass = 'text-[#DC2626]';
+                  } else if (parsed.validRows.length === 0 && parsed.duplicateCount > 0) {
+                    statusText = 'Already imported (all duplicates skipped)';
+                    statusClass = 'text-[#6B7280]';
+                  } else if (parsed.validRows.length === 0) {
+                    statusText = 'No importable rows';
+                    statusClass = 'text-[#6B7280]';
+                  } else if (parsed.duplicateCount > 0) {
+                    statusText = 'Ready (duplicates excluded)';
+                    statusClass = 'text-[#16A34A]';
+                  }
+
+                  return (
+                    <tr key={tab.sheetId} className="hover:bg-[#F9FAFB]">
+                      <td className="py-2.5 px-4">
+                        <input
+                          type="checkbox"
+                          checked={tab.selected && canSelect}
+                          disabled={!canSelect}
+                          aria-label={`Include tab ${tab.title}`}
+                          onChange={(e) => {
+                            const checked = e.target.checked;
+                            setScannedTabs((prev) =>
+                              prev
+                                ? prev.map((item) =>
+                                    item.sheetId === tab.sheetId
+                                      ? { ...item, selected: checked }
+                                      : item
+                                  )
+                                : prev
+                            );
+                          }}
+                          className="w-4 h-4 accent-[#1B4332] disabled:opacity-40"
+                        />
+                      </td>
+                      <td className="py-2.5 px-4">
+                        <div className="font-medium text-[#111827]">{tab.title}</div>
+                        <div className="text-xs text-[#6B7280] font-mono tabular-nums">
+                          Header row {tab.headerRowIdx + 1} · {tab.rowCount} rows
+                        </div>
+                      </td>
+                      {vendorMode === 'tab' && (
+                        <td className="py-2.5 px-4">
+                          <input
+                            type="text"
+                            maxLength={120}
+                            value={tab.vendorName}
+                            onChange={(e) => {
+                              const nextName = e.target.value;
+                              setScannedTabs((prev) =>
+                                prev
+                                  ? prev.map((item) =>
+                                      item.sheetId === tab.sheetId
+                                        ? { ...item, vendorName: nextName }
+                                        : item
+                                    )
+                                  : prev
+                              );
+                            }}
+                            className="w-full min-w-[160px] h-8 px-2.5 text-sm bg-white border border-[#D1D5DB] rounded text-[#111827]"
+                          />
+                        </td>
+                      )}
+                      <td className="py-2.5 px-4 text-right font-mono tabular-nums font-medium text-[#111827]">
+                        {parsed.validRows.length}
+                      </td>
+                      <td className="py-2.5 px-4 text-right font-mono tabular-nums text-[#6B7280]">
+                        {parsed.duplicateCount}
+                      </td>
+                      <td className="py-2.5 px-4 text-right font-mono tabular-nums text-[#6B7280]">
+                        {parsed.skippedCount}
+                      </td>
+                      <td className={`py-2.5 px-4 text-xs ${statusClass}`}>{statusText}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         </section>
       )}
     </div>
