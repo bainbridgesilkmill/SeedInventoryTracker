@@ -5,6 +5,7 @@ import {
   Vendor,
   VendorQuote,
 } from '../types/seedledger';
+import { isSeedItem } from './format';
 
 export type OptimizerStrategy = 'smart' | 'split' | 'single';
 
@@ -113,8 +114,9 @@ export function computeFreeShippingGap(
 export function computeVarietyGrowthStats(variety: Variety, logs: GrowthLog[]): VarietyGrowthStats {
   const rel = logs.filter((l) => l.varietyId === variety.id && l.seedsSown > 0);
   if (rel.length === 0) {
+    const seed = isSeedItem(variety);
     return {
-      avgGermPct: variety.defaultGermPct || 80,
+      avgGermPct: seed ? variety.defaultGermPct || 80 : 100,
       germSource: 'default',
       logCount: 0,
       avgDaysToSprout: variety.typicalDaysToSprout > 0 ? variety.typicalDaysToSprout : null,
@@ -176,7 +178,8 @@ export function computeVarietyNeed(
   }
 
   const bufferPct = variety.safetyBufferPct >= 0 ? variety.safetyBufferPct : defaultBufferPct;
-  const germRate = Math.max(0.05, Math.min(1, stats.avgGermPct / 100));
+  const seed = isSeedItem(variety);
+  const germRate = seed ? Math.max(0.05, Math.min(1, stats.avgGermPct / 100)) : 1;
   const grossSeedsNeeded =
     variety.targetPlants > 0
       ? Math.ceil((variety.targetPlants / germRate) * (1 + bufferPct / 100))
@@ -200,14 +203,16 @@ function buildPackOption(
   quote: VendorQuote,
   vendor: Vendor,
   neededSeeds: number,
-  overbuyRatioThreshold: number
+  overbuyRatioThreshold: number,
+  isSeed: boolean
 ): PackSelectionOption {
   const qty = Math.max(1, Math.ceil(neededSeeds / Math.max(1, quote.seedsPerPack)));
   const totalSeeds = qty * quote.seedsPerPack;
   const subtotalCents = qty * quote.priceCents;
   const excessSeeds = Math.max(0, totalSeeds - neededSeeds);
   const ratio = neededSeeds > 0 ? totalSeeds / neededSeeds : 1;
-  const overbuyWarning = neededSeeds > 0 && ratio > overbuyRatioThreshold && excessSeeds >= 50;
+  const minExcessFlag = isSeed ? 50 : 5;
+  const overbuyWarning = neededSeeds > 0 && ratio > overbuyRatioThreshold && excessSeeds >= minExcessFlag;
 
   return {
     quote,
@@ -225,11 +230,12 @@ function getBestOptionForVendor(
   quotes: VendorQuote[],
   vendor: Vendor,
   neededSeeds: number,
-  overbuyRatioThreshold: number
+  overbuyRatioThreshold: number,
+  isSeed: boolean
 ): PackSelectionOption | null {
   const options = quotes
     .filter((q) => q.vendorId === vendor.id && q.inStock && q.seedsPerPack > 0)
-    .map((q) => buildPackOption(q, vendor, neededSeeds, overbuyRatioThreshold));
+    .map((q) => buildPackOption(q, vendor, neededSeeds, overbuyRatioThreshold, isSeed));
   if (options.length === 0) return null;
   // Prefer lowest total spend to cover need; break ties by lower excess seeds.
   options.sort((a, b) => a.subtotalCents - b.subtotalCents || a.excessSeeds - b.excessSeeds);
@@ -347,9 +353,10 @@ export function optimizeSeedOrder(params: {
 
   for (const need of activeNeeds) {
     const varQuotes = quotes.filter((q) => q.varietyId === need.variety.id && q.inStock && q.seedsPerPack > 0);
+    const seed = isSeedItem(need.variety);
     const byVendorBest: PackSelectionOption[] = [];
     for (const vendor of vendors) {
-      const best = getBestOptionForVendor(varQuotes, vendor, need.netSeedsNeeded, overbuyRatioThreshold);
+      const best = getBestOptionForVendor(varQuotes, vendor, need.netSeedsNeeded, overbuyRatioThreshold, seed);
       if (best) byVendorBest.push(best);
     }
     byVendorBest.sort((a, b) => a.subtotalCents - b.subtotalCents || a.costPerSeedCents - b.costPerSeedCents);
@@ -393,7 +400,13 @@ export function optimizeSeedOrder(params: {
     const overrideVendor = overrideQuote ? vendorMap.get(overrideQuote.vendorId) : undefined;
     const selection =
       overrideQuote && overrideVendor
-        ? buildPackOption(overrideQuote, overrideVendor, entry.need.netSeedsNeeded, overbuyRatioThreshold)
+        ? buildPackOption(
+            overrideQuote,
+            overrideVendor,
+            entry.need.netSeedsNeeded,
+            overbuyRatioThreshold,
+            isSeedItem(entry.need.variety)
+          )
         : entry.options[0];
     return { need: entry.need, selection, alternatives: entry.options };
   });

@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Plus, Trash2, Edit3, X } from 'lucide-react';
 import {
+  ItemType,
   MemberRole,
   ShippingTier,
   Variety,
@@ -14,6 +15,9 @@ import {
   formatCostPerSeed,
   formatCurrency,
   formatVarietyLabel,
+  getItemType,
+  getItemTypeMeta,
+  ITEM_TYPES,
   parseDollarsToCents,
   parsePositiveInt,
 } from '../lib/format';
@@ -50,6 +54,7 @@ export function VendorsQuotesView({
   const [tab, setTab] = useState<'quotes' | 'vendors'>('quotes');
   const [search, setSearch] = useState('');
   const [cropTypeFilter, setCropTypeFilter] = useState('all');
+  const [itemTypeFilter, setItemTypeFilter] = useState<'all' | ItemType>('all');
 
   // Vendor modal state
   const [vendorModalOpen, setVendorModalOpen] = useState(false);
@@ -68,6 +73,7 @@ export function VendorsQuotesView({
   const [varCropType, setVarCropType] = useState('');
   const [varName, setVarName] = useState('');
   const [varColor, setVarColor] = useState('');
+  const [varItemType, setVarItemType] = useState<ItemType>('seed');
   const [varCat, setVarCat] = useState(CROP_CATEGORIES[0]);
   const [varGerm, setVarGerm] = useState('85');
   const [varSprout, setVarSprout] = useState('7');
@@ -107,9 +113,20 @@ export function VendorsQuotesView({
     return Array.from(set).sort((a, b) => a.localeCompare(b));
   }, [varieties]);
 
+  const presentItemTypes = useMemo(() => {
+    const set = new Set<ItemType>();
+    for (const v of varieties) {
+      set.add(getItemType(v));
+    }
+    return ITEM_TYPES.filter((t) => set.has(t.value));
+  }, [varieties]);
+
   const filteredVarieties = useMemo(() => {
     const q = search.trim().toLowerCase();
     return varieties.filter((v) => {
+      if (itemTypeFilter !== 'all' && getItemType(v) !== itemTypeFilter) {
+        return false;
+      }
       if (cropTypeFilter !== 'all' && (v.cropType || '').trim() !== cropTypeFilter) {
         return false;
       }
@@ -118,10 +135,11 @@ export function VendorsQuotesView({
         (v.cropType || '').toLowerCase().includes(q) ||
         v.name.toLowerCase().includes(q) ||
         (v.color || '').toLowerCase().includes(q) ||
+        getItemTypeMeta(v.itemType).label.toLowerCase().includes(q) ||
         v.category.toLowerCase().includes(q)
       );
     });
-  }, [varieties, search, cropTypeFilter]);
+  }, [varieties, search, cropTypeFilter, itemTypeFilter]);
 
   const openNewVendor = () => {
     setEditingVendor(null);
@@ -202,6 +220,7 @@ export function VendorsQuotesView({
     setVarCropType('');
     setVarName('');
     setVarColor('');
+    setVarItemType('seed');
     setVarCat(CROP_CATEGORIES[0]);
     setVarGerm('85');
     setVarSprout('7');
@@ -219,6 +238,7 @@ export function VendorsQuotesView({
     setVarCropType(v.cropType || '');
     setVarName(v.name);
     setVarColor(v.color || '');
+    setVarItemType(getItemType(v));
     setVarCat(v.category);
     setVarGerm(String(v.defaultGermPct));
     setVarSprout(String(v.typicalDaysToSprout));
@@ -239,6 +259,7 @@ export function VendorsQuotesView({
     }
     setSaving(true);
     setFormErr(null);
+    const meta = getItemTypeMeta(varItemType);
     try {
       await saveVariety(
         workspace.id,
@@ -248,11 +269,12 @@ export function VendorsQuotesView({
           cropType: varCropType,
           name: varName,
           color: varColor,
+          itemType: varItemType,
           category: varCat,
-          defaultGermPct: parsePositiveInt(varGerm, 85),
+          defaultGermPct: meta.isSeed ? parsePositiveInt(varGerm, 85) : 100,
           typicalDaysToSprout: parsePositiveInt(varSprout, 0),
           typicalDaysToBloom: parsePositiveInt(varBloom, 0),
-          viabilityYears: Math.max(1, parsePositiveInt(varViab, 3)),
+          viabilityYears: Math.max(1, parsePositiveInt(varViab, meta.isSeed ? 3 : 1)),
           targetPlants: parsePositiveInt(varTarget, 0),
           safetyBufferPct: parsePositiveInt(varBuffer, workspace.defaultBufferPct),
           notes: varNotes,
@@ -421,6 +443,21 @@ export function VendorsQuotesView({
 
         {tab === 'quotes' && (
           <div className="flex flex-wrap items-center gap-2">
+            {presentItemTypes.length > 1 && (
+              <select
+                aria-label="Filter by item type"
+                value={itemTypeFilter}
+                onChange={(e) => setItemTypeFilter(e.target.value as 'all' | ItemType)}
+                className="h-9 px-2.5 text-sm bg-white border border-[#D1D5DB] rounded-md text-[#111827]"
+              >
+                <option value="all">All materials</option>
+                {presentItemTypes.map((t) => (
+                  <option key={t.value} value={t.value}>
+                    {t.plural}
+                  </option>
+                ))}
+              </select>
+            )}
             {cropTypes.length > 1 && (
               <select
                 aria-label="Filter by crop type"
@@ -568,6 +605,7 @@ export function VendorsQuotesView({
               }))
               .sort((a, b) => a.cps - b.cps);
             const lowestCps = varQuotes.length > 0 ? varQuotes[0].cps : null;
+            const itemMeta = getItemTypeMeta(variety.itemType);
 
             return (
               <section
@@ -580,10 +618,16 @@ export function VendorsQuotesView({
                       {formatVarietyLabel(variety)}
                     </h2>
                     <p className="text-xs text-[#6B7280] mt-0.5 tabular-nums">
-                      {variety.category}
+                      {itemMeta.label}
                       <span className="mx-1.5">·</span>
-                      Default germ {variety.defaultGermPct}%
-                      {variety.typicalDaysToSprout > 0 && (
+                      {variety.category}
+                      {itemMeta.isSeed && (
+                        <>
+                          <span className="mx-1.5">·</span>
+                          Default germ {variety.defaultGermPct}%
+                        </>
+                      )}
+                      {itemMeta.isSeed && variety.typicalDaysToSprout > 0 && (
                         <>
                           <span className="mx-1.5">·</span>
                           {variety.typicalDaysToSprout}d to sprout
@@ -595,8 +639,12 @@ export function VendorsQuotesView({
                           {variety.typicalDaysToBloom}d to bloom
                         </>
                       )}
-                      <span className="mx-1.5">·</span>
-                      Viable {variety.viabilityYears} yr{variety.viabilityYears === 1 ? '' : 's'}
+                      {itemMeta.isSeed && (
+                        <>
+                          <span className="mx-1.5">·</span>
+                          Viable {variety.viabilityYears} yr{variety.viabilityYears === 1 ? '' : 's'}
+                        </>
+                      )}
                     </p>
                   </div>
                   <div className="flex items-center gap-2">
@@ -637,7 +685,7 @@ export function VendorsQuotesView({
 
                 {varQuotes.length === 0 ? (
                   <p className="px-5 py-4 text-xs text-[#6B7280]">
-                    No vendor packet quotes recorded yet.
+                    No vendor quotes recorded yet.
                   </p>
                 ) : (
                   <div className="overflow-x-auto">
@@ -646,9 +694,13 @@ export function VendorsQuotesView({
                         <tr className="border-b border-[#E5E7EB] bg-[#F9FAFB] text-xs font-medium text-[#6B7280]">
                           <th className="py-2 px-5">Vendor</th>
                           <th className="py-2 px-4">Pack Size</th>
-                          <th className="py-2 px-4 text-right">Seeds / Pack</th>
+                          <th className="py-2 px-4 text-right">
+                            {itemMeta.isSeed ? 'Seeds / Pack' : 'Units / Pack'}
+                          </th>
                           <th className="py-2 px-4 text-right">Pack Price</th>
-                          <th className="py-2 px-4 text-right">Cost / Seed</th>
+                          <th className="py-2 px-4 text-right">
+                            {itemMeta.isSeed ? 'Cost / Seed' : `Cost / ${itemMeta.label}`}
+                          </th>
                           <th className="py-2 px-4 text-right">Season</th>
                           <th className="py-2 px-4">Status</th>
                           <th className="py-2 px-4 text-right">Actions</th>
@@ -976,14 +1028,37 @@ export function VendorsQuotesView({
                   className="w-full h-9 px-3 text-sm border border-[#D1D5DB] rounded-md disabled:bg-[#F9FAFB]"
                 />
               </div>
-              <div className="sm:col-span-2">
+              <div>
+                <label className="block text-xs font-medium text-[#374151] mb-1">
+                  Item type
+                </label>
+                <select
+                  value={varItemType}
+                  disabled={Boolean(editingVar && !isOwner)}
+                  onChange={(e) => {
+                    const next = e.target.value as ItemType;
+                    setVarItemType(next);
+                    if (!editingVar) {
+                      setVarViab(getItemTypeMeta(next).isSeed ? '3' : '1');
+                    }
+                  }}
+                  className="w-full h-9 px-3 text-sm border border-[#D1D5DB] rounded-md disabled:bg-[#F9FAFB]"
+                >
+                  {ITEM_TYPES.map((t) => (
+                    <option key={t.value} value={t.value}>
+                      {t.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
                 <label className="block text-xs font-medium text-[#374151] mb-1">Category</label>
                 <select
                   value={varCat}
                   disabled={Boolean(editingVar && !isOwner)}
                   onChange={(e) => {
                     setVarCat(e.target.value);
-                    if (!editingVar) {
+                    if (!editingVar && getItemTypeMeta(varItemType).isSeed) {
                       setVarViab(String(DEFAULT_VIABILITY_BY_CATEGORY[e.target.value] || 3));
                     }
                   }}
@@ -1175,7 +1250,9 @@ export function VendorsQuotesView({
               </div>
               <div>
                 <label className="block text-xs font-medium text-[#374151] mb-1">
-                  Seeds per pack
+                  {getItemTypeMeta(varieties.find((v) => v.id === qVarId)?.itemType).isSeed
+                    ? 'Seeds per pack'
+                    : 'Units per pack / tray'}
                 </label>
                 <input
                   type="number"

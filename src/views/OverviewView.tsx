@@ -10,7 +10,7 @@ import {
   VendorQuote,
   Workspace,
 } from '../types/seedledger';
-import { formatCurrency, formatNumber, formatVarietyLabel } from '../lib/format';
+import { formatCurrency, formatNumber, formatVarietyLabel, getItemTypeMeta } from '../lib/format';
 import { optimizeSeedOrder } from '../lib/optimizer';
 
 interface OverviewViewProps {
@@ -223,7 +223,9 @@ export function OverviewView({
                         {formatVarietyLabel(varMap.get(lot.varietyId))}
                       </p>
                       <p className="text-xs text-[#6B7280] font-mono tabular-nums">
-                        {formatNumber(lot.leftoverSeeds)} left · Viable thru {lot.viabilityYear}
+                        {formatNumber(lot.leftoverSeeds)}{' '}
+                        {getItemTypeMeta(varMap.get(lot.varietyId)?.itemType).unitPlural} left · Viable thru{' '}
+                        {lot.viabilityYear}
                       </p>
                     </div>
                     <span className="text-xs font-medium text-[#D97706] whitespace-nowrap">

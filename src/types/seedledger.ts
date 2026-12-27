@@ -2,6 +2,7 @@ export type MemberRole = 'owner' | 'staff';
 export type InviteStatus = 'pending' | 'accepted' | 'revoked';
 export type LotStatus = 'active' | 'low' | 'expiring' | 'expired' | 'empty';
 export type OrderStatus = 'planned' | 'ordered' | 'received' | 'cancelled';
+export type ItemType = 'seed' | 'plug' | 'bulb' | 'corm' | 'tuber' | 'root' | 'plant';
 
 export const ID_PATTERN = /^[a-zA-Z0-9_-]+$/;
 
@@ -95,6 +96,7 @@ export interface Variety {
   name: string;
   cropType?: string;
   color?: string;
+  itemType?: ItemType;
   category: string;
   defaultGermPct: number;
   typicalDaysToSprout: number;

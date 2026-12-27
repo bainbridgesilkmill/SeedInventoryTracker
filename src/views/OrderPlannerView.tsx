@@ -18,6 +18,8 @@ import {
   formatCurrency,
   formatNumber,
   formatVarietyLabel,
+  getItemTypeMeta,
+  isSeedItem,
   todayIsoDate,
 } from '../lib/format';
 import { createPurchaseOrder, updateVarietyTarget } from '../lib/workspaceStore';
@@ -304,7 +306,7 @@ export function OrderPlannerView({
             {optimization.overbuyCount}
           </p>
           <p className="text-xs text-[#6B7280] mt-1 font-mono tabular-nums">
-            {formatNumber(optimization.totalExcessSeeds)} extra seeds total
+            {formatNumber(optimization.totalExcessSeeds)} extra units total
           </p>
         </div>
       </section>
@@ -370,8 +372,8 @@ export function OrderPlannerView({
                       <th className="py-2.5 px-4">Selected Pack</th>
                       <th className="py-2.5 px-4 text-right">Need</th>
                       <th className="py-2.5 px-4 text-right">Qty</th>
-                      <th className="py-2.5 px-4 text-right">Seeds Bought</th>
-                      <th className="py-2.5 px-4 text-right">Cost / Seed</th>
+                      <th className="py-2.5 px-4 text-right">Units Bought</th>
+                      <th className="py-2.5 px-4 text-right">Cost / Unit</th>
                       <th className="py-2.5 px-4 text-right">Line Total</th>
                       <th className="py-2.5 px-4">Check</th>
                     </tr>
@@ -388,8 +390,11 @@ export function OrderPlannerView({
                               {formatVarietyLabel(line.need.variety)}
                             </div>
                             <div className="text-xs text-[#6B7280] tabular-nums">
-                              {line.need.stats.avgGermPct}% germ (
-                              {line.need.stats.germSource === 'actual' ? 'actual' : 'default'})
+                              {isSeedItem(line.need.variety)
+                                ? `${line.need.stats.avgGermPct}% germ (${
+                                    line.need.stats.germSource === 'actual' ? 'actual' : 'default'
+                                  })`
+                                : getItemTypeMeta(line.need.variety.itemType).label}
                               {line.need.usableLeftoverSeeds > 0 &&
                                 ` · ${formatNumber(line.need.usableLeftoverSeeds)} leftover used`}
                             </div>
@@ -469,7 +474,8 @@ export function OrderPlannerView({
               <div key={u.variety.id} className="py-2.5 flex items-center justify-between text-sm">
                 <span className="text-[#111827]">{formatVarietyLabel(u.variety)}</span>
                 <span className="font-mono tabular-nums text-xs text-[#6B7280]">
-                  Need {formatNumber(u.netSeedsNeeded)} seeds
+                  Need {formatNumber(u.netSeedsNeeded)}{' '}
+                  {getItemTypeMeta(u.variety.itemType).unitPlural}
                 </span>
               </div>
             ))}
@@ -518,17 +524,25 @@ export function OrderPlannerView({
                   <th className="py-2.5 px-5">Variety</th>
                   <th className="py-2.5 px-4 text-right">Target Plants</th>
                   <th className="py-2.5 px-4 text-right">Germ %</th>
-                  <th className="py-2.5 px-4 text-right">Gross Seeds</th>
+                  <th className="py-2.5 px-4 text-right">Gross Units</th>
                   <th className="py-2.5 px-4 text-right">Viable Leftover</th>
                   <th className="py-2.5 px-4 text-right">Expired Stock</th>
                   <th className="py-2.5 px-5 text-right">Net To Buy</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#E5E7EB] text-sm">
-                {allNeeds.map((n) => (
+                {allNeeds.map((n) => {
+                  const seed = isSeedItem(n.variety);
+                  const meta = getItemTypeMeta(n.variety.itemType);
+                  return (
                   <tr key={n.variety.id} className="hover:bg-[#F9FAFB]">
-                    <td className="py-2.5 px-5 font-medium text-[#111827]">
-                      {formatVarietyLabel(n.variety)}
+                    <td className="py-2.5 px-5">
+                      <div className="font-medium text-[#111827]">
+                        {formatVarietyLabel(n.variety)}
+                      </div>
+                      {!seed && (
+                        <div className="text-xs text-[#6B7280]">{meta.label}</div>
+                      )}
                     </td>
                     <td className="py-2 px-4 text-right">
                       <input
@@ -551,10 +565,16 @@ export function OrderPlannerView({
                       />
                     </td>
                     <td className="py-2.5 px-4 text-right font-mono tabular-nums text-[#374151]">
-                      {n.stats.avgGermPct}%
-                      <span className="ml-1 text-[11px] font-sans text-[#6B7280]">
-                        {n.stats.germSource === 'actual' ? 'act.' : 'def.'}
-                      </span>
+                      {seed ? (
+                        <>
+                          {n.stats.avgGermPct}%
+                          <span className="ml-1 text-[11px] font-sans text-[#6B7280]">
+                            {n.stats.germSource === 'actual' ? 'act.' : 'def.'}
+                          </span>
+                        </>
+                      ) : (
+                        <span className="text-[#9CA3AF]">—</span>
+                      )}
                     </td>
                     <td className="py-2.5 px-4 text-right font-mono tabular-nums text-[#4B5563]">
                       {formatNumber(n.grossSeedsNeeded)}
@@ -569,7 +589,8 @@ export function OrderPlannerView({
                       {formatNumber(n.netSeedsNeeded)}
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>

@@ -15,6 +15,7 @@ export type MappingField =
   | 'cropType'
   | 'variety'
   | 'color'
+  | 'itemType'
   | 'category'
   | 'vendor'
   | 'packLabel'
@@ -130,13 +131,14 @@ export function guessColumnMapping(headers: string[]): ColumnMapping {
   const patterns: [MappingField, RegExp][] = [
     ['cropType', /\b(crop|flower|plant\s*type|^type$|species|kind)\b/i],
     ['color', /\b(color|colour|shade|hue)\b/i],
+    ['itemType', /\b(item\s*type|material|product\s*type|seed\s*or\s*plug)\b/i],
     ['variety', /\b(variety|cultivar|series|sub\s*variety|seed\s*name|item|^name$)\b/i],
     ['category', /\b(category|group|class|habit)\b/i],
     ['vendor', /vendor|supplier|company|source|store|from|brand/i],
-    ['packLabel', /pack\s*size|packet|unit\s*size|size/i],
-    ['seedsPerPack', /seeds?\s*(?:per|\/)\s*pack|seed\s*count|#\s*seeds|count|per\s*pkt/i],
-    ['quantity', /^qty$|^quantity$|packs?|ordered|num\s*packs/i],
-    ['price', /unit\s*price|pack\s*price|^price$|^cost$|amount|total/i],
+    ['packLabel', /pack\s*size|packet|unit\s*size|tray\s*type|bulb\s*size|caliber|grade|\bsize\b|\bform\b|\bstage\b/i],
+    ['seedsPerPack', /(?:seeds?|units?|plugs?|bulbs?|corms?|tubers?|roots?)\s*(?:per|\/)\s*(?:pack|pkt|tray|bag|box|case)|per\s*(?:pkt|tray|bag|pack)|tray\s*size|cell\s*size|seed\s*count|pack\s*count|#\s*(?:seeds?|units?|plugs?|bulbs?|corms?|tubers?)|\bcount\b/i],
+    ['quantity', /^qty$|^quantity$|packs?|trays?|bags?|boxes?|cases?|ordered|num\s*packs/i],
+    ['price', /unit\s*price|pack\s*price|tray\s*price|price\s*each|each\s*price|unit\s*cost|cost\s*(?:per|\/)\s*(?:tray|bag|pack|unit|ea)|^price$|^cost$|amount|total/i],
     ['shipping', /ship/i],
     ['seasonYear', /season|year|^yr$/i],
     ['orderDate', /order\s*date|^date$|purchased/i],

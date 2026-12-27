@@ -15,6 +15,8 @@ import {
   formatCurrency,
   formatNumber,
   formatVarietyLabel,
+  getItemTypeMeta,
+  isSeedItem,
   parseDollarsToCents,
   parsePositiveInt,
   todayIsoDate,
@@ -95,11 +97,13 @@ export function InventoryView({
       const vCrop = (v?.cropType || '').toLowerCase();
       const vName = v?.name.toLowerCase() || '';
       const vColor = (v?.color || '').toLowerCase();
+      const vItem = getItemTypeMeta(v?.itemType).label.toLowerCase();
       const vndName = vndMap.get(lot.vendorId)?.name.toLowerCase() || '';
       return (
         vCrop.includes(q) ||
         vName.includes(q) ||
         vColor.includes(q) ||
+        vItem.includes(q) ||
         vndName.includes(q) ||
         lot.lotCode.toLowerCase().includes(q) ||
         lot.storageLocation.toLowerCase().includes(q)
@@ -188,16 +192,17 @@ export function InventoryView({
     downloadCsv(
       `seedledger-inventory-${todayIsoDate()}.csv`,
       [
+        'Item Type',
         'Crop Type',
         'Variety',
         'Color',
         'Vendor',
         'Lot Code',
         'Season',
-        'Original Seeds',
-        'Leftover Seeds',
+        'Original Units',
+        'Leftover Units',
         'Viability Year',
-        'Cost / Seed ($)',
+        'Cost / Unit ($)',
         'Germ %',
         'Days to Sprout',
         'Days to Bloom',
@@ -207,7 +212,9 @@ export function InventoryView({
       filteredLots.map((lot) => {
         const v = varMap.get(lot.varietyId);
         const st = statsMap.get(lot.varietyId);
+        const seed = isSeedItem(v);
         return [
+          getItemTypeMeta(v?.itemType).label,
           v?.cropType || '',
           v?.name || '',
           v?.color || '',
@@ -218,8 +225,8 @@ export function InventoryView({
           lot.leftoverSeeds,
           lot.viabilityYear,
           (lot.costPerSeedCents / 100).toFixed(4),
-          st?.avgGermPct ?? v?.defaultGermPct ?? '',
-          st?.avgDaysToSprout ?? '',
+          seed ? st?.avgGermPct ?? v?.defaultGermPct ?? '' : '',
+          seed ? st?.avgDaysToSprout ?? '' : '',
           st?.avgDaysToBloom ?? '',
           lot.storageLocation,
           lot.status,
@@ -330,7 +337,7 @@ export function InventoryView({
                 <th className="py-2.5 px-4">Vendor / Lot</th>
                 <th className="py-2.5 px-4 text-right">Leftover</th>
                 <th className="py-2.5 px-4 text-right">Viable Thru</th>
-                <th className="py-2.5 px-4 text-right">Cost / Seed</th>
+                <th className="py-2.5 px-4 text-right">Cost / Unit</th>
                 <th className="py-2.5 px-4 text-right">Germ %</th>
                 <th className="py-2.5 px-4 text-right">Sprout</th>
                 <th className="py-2.5 px-4 text-right">Bloom</th>
@@ -343,6 +350,8 @@ export function InventoryView({
                 const v = varMap.get(lot.varietyId);
                 const vnd = vndMap.get(lot.vendorId);
                 const st = statsMap.get(lot.varietyId);
+                const seed = isSeedItem(v);
+                const itemMeta = getItemTypeMeta(v?.itemType);
                 const statusMeta = STATUS_LABEL[lot.status];
                 return (
                   <tr key={lot.id} className="hover:bg-[#F9FAFB]">
@@ -351,6 +360,7 @@ export function InventoryView({
                         {formatVarietyLabel(v)}
                       </div>
                       <div className="text-xs text-[#6B7280]">
+                        {!seed && `${itemMeta.label} · `}
                         {lot.storageLocation || '—'} · {lot.seasonYear}
                       </div>
                     </td>
@@ -371,10 +381,10 @@ export function InventoryView({
                       {formatCostPerSeed(lot.costPerSeedCents)}
                     </td>
                     <td className="py-2.5 px-4 text-right font-mono tabular-nums text-[#374151]">
-                      {st?.avgGermPct ?? v?.defaultGermPct ?? '—'}%
+                      {seed ? `${st?.avgGermPct ?? v?.defaultGermPct ?? '—'}%` : '—'}
                     </td>
                     <td className="py-2.5 px-4 text-right font-mono tabular-nums text-[#4B5563]">
-                      {st?.avgDaysToSprout !== null && st?.avgDaysToSprout !== undefined
+                      {seed && st?.avgDaysToSprout !== null && st?.avgDaysToSprout !== undefined
                         ? `${st.avgDaysToSprout}d`
                         : '—'}
                     </td>

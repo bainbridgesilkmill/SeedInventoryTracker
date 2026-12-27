@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { Fragment, useMemo, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
@@ -6,6 +6,7 @@ import {
   Layers,
   Loader2,
   RefreshCw,
+  SlidersHorizontal,
 } from 'lucide-react';
 import {
   ColumnMapping,
@@ -21,11 +22,16 @@ import {
 import {
   extractSeedCountFromPackLabel,
   formatCurrency,
+  getItemType,
+  getItemTypeMeta,
+  inferItemTypeFromText,
+  ITEM_TYPES,
   parseDollarsToCents,
   parsePositiveInt,
 } from '../lib/format';
 import { commitSheetImport, SheetImportRow } from '../lib/workspaceStore';
 import {
+  ItemType,
   MemberRole,
   Variety,
   Vendor,
@@ -46,19 +52,20 @@ interface ImportSheetsViewProps {
 }
 
 const FIELD_META: { field: MappingField; label: string; required?: boolean; hint: string }[] = [
-  { field: 'cropType', label: 'Type / Crop', hint: 'e.g. Snapdragon' },
-  { field: 'variety', label: 'Variety / Series', hint: 'e.g. Potomac, Madam Butterfly' },
+  { field: 'cropType', label: 'Type / Crop', hint: 'e.g. Snapdragon, Dahlia' },
+  { field: 'variety', label: 'Variety / Series', hint: 'e.g. Potomac, Cafe au Lait' },
   { field: 'color', label: 'Color', hint: 'e.g. Red, White, Pink' },
+  { field: 'itemType', label: 'Item Type', hint: 'Optional: Seed, Plug, Bulb, Corm, Tuber' },
   { field: 'vendor', label: 'Vendor / Supplier', hint: 'Optional if using tab name' },
-  { field: 'price', label: 'Price Paid ($)', required: true, hint: 'Unit or pack cost' },
-  { field: 'seedsPerPack', label: 'Seeds per Pack', hint: 'Exact count (optional)' },
-  { field: 'packLabel', label: 'Pack Size Label', hint: 'e.g. 500 seeds, 1/4 oz' },
-  { field: 'quantity', label: 'Qty (Packs)', hint: 'Defaults to 1' },
+  { field: 'price', label: 'Price Paid ($)', required: true, hint: 'Unit, tray, or pack cost' },
+  { field: 'seedsPerPack', label: 'Count / Pack or Tray', hint: 'Seeds, plugs, bulbs, etc.' },
+  { field: 'packLabel', label: 'Pack Size Label', hint: 'e.g. 500 seeds, 128-cell tray' },
+  { field: 'quantity', label: 'Qty (Packs / Trays)', hint: 'Defaults to 1' },
   { field: 'shipping', label: 'Shipping ($)', hint: 'Per vendor order' },
   { field: 'seasonYear', label: 'Season / Year', hint: 'e.g. 2024' },
   { field: 'orderDate', label: 'Order Date', hint: 'YYYY-MM-DD' },
   { field: 'category', label: 'Category', hint: 'Cut flower, herb, etc.' },
-  { field: 'germPct', label: 'Germ Rate (%)', hint: 'If tracked in sheet' },
+  { field: 'germPct', label: 'Germ Rate (%)', hint: 'For seeds (optional)' },
   { field: 'daysToSprout', label: 'Days to Sprout', hint: 'Optional' },
   { field: 'daysToBloom', label: 'Days to Bloom', hint: 'Optional' },
   { field: 'notes', label: 'Notes', hint: 'Optional' },
@@ -75,6 +82,7 @@ interface ScannedTab {
   sheetId: number;
   title: string;
   vendorName: string;
+  itemType: ItemType;
   headerRowIdx: number;
   rowCount: number;
   rawRows: string[][];
@@ -90,15 +98,18 @@ function makeQuoteDupKey(
   cropType: string | undefined,
   varietyName: string,
   color: string | undefined,
+  itemType: ItemType | undefined,
   vendorName: string,
   seasonYear: number,
   seedsPerPack: number,
   priceCents: number
 ): string {
+  const normalizedItem = getItemType({ itemType });
   return [
     normKeyPart(cropType),
     normKeyPart(varietyName),
     normKeyPart(color),
+    normalizedItem === 'seed' ? '' : normalizedItem,
     normKeyPart(vendorName),
     seasonYear,
     seedsPerPack,
@@ -150,6 +161,7 @@ function parseTabRows(params: {
   mapping: ColumnMapping;
   vendorMode: 'column' | 'tab';
   tabVendorName: string;
+  tabItemType: ItemType;
   defaultYear: string;
   defaultSeeds: string;
   existingQuoteKeys: Set<string>;
@@ -160,6 +172,7 @@ function parseTabRows(params: {
     mapping,
     vendorMode,
     tabVendorName,
+    tabItemType,
     defaultYear,
     defaultSeeds,
     existingQuoteKeys,
@@ -182,7 +195,7 @@ function parseTabRows(params: {
   let duplicateCount = 0;
   let skippedCount = 0;
   const fallbackYear = parsePositiveInt(defaultYear, new Date().getFullYear() - 1);
-  const fallbackSeeds = Math.max(1, parsePositiveInt(defaultSeeds, 100));
+  const fallbackSeeds = Math.max(1, parsePositiveInt(defaultSeeds, tabItemType === 'seed' ? 100 : 1));
 
   for (const row of dataRows) {
     const get = (field: MappingField) => {
@@ -192,6 +205,9 @@ function parseTabRows(params: {
     const cropType = get('cropType');
     const rawVariety = get('variety');
     const color = get('color');
+    const rawItemType = get('itemType');
+    const itemType: ItemType = inferItemTypeFromText(rawItemType) || tabItemType;
+    const itemMeta = getItemTypeMeta(itemType);
     const varietyName = rawVariety || cropType;
     const vendorName =
       vendorMode === 'tab' ? effectiveTabVendor : get('vendor') || effectiveTabVendor;
@@ -216,7 +232,10 @@ function parseTabRows(params: {
     const orderDate = get('orderDate');
     const germRaw = get('germPct');
     const germVal = germRaw ? Number.parseFloat(germRaw.replace(/[^0-9.]/g, '')) : NaN;
-    const germPct = Number.isFinite(germVal) && germVal > 0 && germVal <= 100 ? germVal : null;
+    const germPct =
+      itemMeta.isSeed && Number.isFinite(germVal) && germVal > 0 && germVal <= 100
+        ? germVal
+        : null;
     const sproutVal = parsePositiveInt(get('daysToSprout'), 0);
     const bloomVal = parsePositiveInt(get('daysToBloom'), 0);
 
@@ -224,6 +243,7 @@ function parseTabRows(params: {
       cropType,
       varietyName,
       color,
+      itemType,
       vendorName,
       seasonYear,
       seedsParsed,
@@ -239,9 +259,11 @@ function parseTabRows(params: {
       cropType,
       varietyName,
       color,
-      category: get('category') || 'Cut Flower — Annual',
+      itemType,
+      category: get('category') || (itemMeta.isSeed ? 'Cut Flower — Annual' : 'Cut Flower — Perennial'),
       vendorName,
-      packLabel: packLabel || `${seedsParsed} seeds`,
+      packLabel:
+        packLabel || `${seedsParsed} ${seedsParsed === 1 ? itemMeta.unit : itemMeta.unitPlural}`,
       seedsPerPack: seedsParsed,
       quantity,
       priceCents,
@@ -249,7 +271,7 @@ function parseTabRows(params: {
       seasonYear,
       orderDate: /^\d{4}-\d{2}-\d{2}$/.test(orderDate) ? orderDate : `${seasonYear}-01-15`,
       germPct,
-      daysToSprout: sproutVal > 0 ? sproutVal : null,
+      daysToSprout: itemMeta.isSeed && sproutVal > 0 ? sproutVal : null,
       daysToBloom: bloomVal > 0 ? bloomVal : null,
       notes: get('notes'),
     });
@@ -278,6 +300,7 @@ export function ImportSheetsView({
   const [mapping, setMapping] = useState<ColumnMapping>({});
   const [vendorMode, setVendorMode] = useState<'column' | 'tab'>('tab');
   const [tabVendorName, setTabVendorName] = useState('');
+  const [tabItemType, setTabItemType] = useState<ItemType>('seed');
   const [defaultYear, setDefaultYear] = useState(String(new Date().getFullYear() - 1));
   const [defaultSeeds, setDefaultSeeds] = useState('100');
   const [createLots, setCreateLots] = useState(true);
@@ -288,6 +311,7 @@ export function ImportSheetsView({
   const [scanningAll, setScanningAll] = useState(false);
   const [scanProgress, setScanProgress] = useState('');
   const [scannedTabs, setScannedTabs] = useState<ScannedTab[] | null>(null);
+  const [expandedScanTabId, setExpandedScanTabId] = useState<number | null>(null);
 
   const ensureToken = async (): Promise<string | null> => {
     const existing = getAccessToken();
@@ -345,6 +369,7 @@ export function ImportSheetsView({
       const values = await fetchSheetValues(spreadsheetId, tabTitle, token);
       setRawRows(values);
       setTabVendorName(tabTitle.trim());
+      setTabItemType(inferItemTypeFromText(tabTitle) || 'seed');
       if (values.length > 0) {
         const detected = detectHeaderRowIndex(values);
         const guessed = guessColumnMapping(values[detected] || []);
@@ -390,6 +415,7 @@ export function ImportSheetsView({
           v?.cropType,
           v?.name || '',
           v?.color,
+          v?.itemType,
           vndMap.get(q.vendorId) || '',
           q.seasonYear,
           q.seedsPerPack,
@@ -409,11 +435,12 @@ export function ImportSheetsView({
         mapping,
         vendorMode,
         tabVendorName: effectiveTabVendor,
+        tabItemType,
         defaultYear,
         defaultSeeds,
         existingQuoteKeys,
       }),
-    [dataRows, mapping, vendorMode, effectiveTabVendor, defaultYear, defaultSeeds, existingQuoteKeys]
+    [dataRows, mapping, vendorMode, effectiveTabVendor, tabItemType, defaultYear, defaultSeeds, existingQuoteKeys]
   );
 
   // Compute live per-tab previews whenever scannedTabs, vendorMode, defaults, or existing quotes change.
@@ -427,6 +454,7 @@ export function ImportSheetsView({
         mapping: tab.mapping,
         vendorMode,
         tabVendorName: tab.vendorName,
+        tabItemType: tab.itemType,
         defaultYear,
         defaultSeeds,
         existingQuoteKeys,
@@ -459,6 +487,7 @@ export function ImportSheetsView({
     setScanningAll(true);
     setError(null);
     setResultMsg(null);
+    setExpandedScanTabId(null);
     const results: ScannedTab[] = [];
     const seenBatchKeys = new Set<string>();
 
@@ -482,12 +511,15 @@ export function ImportSheetsView({
             : {};
         const tabVendor =
           t.title === selectedTab && effectiveTabVendor ? effectiveTabVendor : t.title.trim();
+        const inferredItemType =
+          t.title === selectedTab ? tabItemType : inferItemTypeFromText(t.title) || 'seed';
 
         const preview = parseTabRows({
           dataRows: values.slice(detectedHeaderIdx + 1),
           mapping: derivedMapping,
           vendorMode,
           tabVendorName: tabVendor,
+          tabItemType: inferredItemType,
           defaultYear,
           defaultSeeds,
           existingQuoteKeys,
@@ -498,6 +530,7 @@ export function ImportSheetsView({
           sheetId: t.sheetId,
           title: t.title,
           vendorName: tabVendor,
+          itemType: inferredItemType,
           headerRowIdx: detectedHeaderIdx,
           rowCount: values.length,
           rawRows: values,
@@ -804,7 +837,7 @@ export function ImportSheetsView({
                 </div>
 
                 {vendorMode === 'tab' && (
-                  <div className="flex-1 min-w-[220px] max-w-sm">
+                  <div className="flex-1 min-w-[200px] max-w-xs">
                     <label
                       htmlFor="tab-vendor-name"
                       className="block text-xs font-medium text-[#374151] mb-1"
@@ -822,6 +855,27 @@ export function ImportSheetsView({
                     />
                   </div>
                 )}
+
+                <div className="min-w-[160px]">
+                  <label
+                    htmlFor="tab-item-type"
+                    className="block text-xs font-medium text-[#374151] mb-1"
+                  >
+                    Default item type
+                  </label>
+                  <select
+                    id="tab-item-type"
+                    value={tabItemType}
+                    onChange={(e) => setTabItemType(e.target.value as ItemType)}
+                    className="w-full h-9 px-2.5 text-sm bg-white border border-[#D1D5DB] rounded-md text-[#111827]"
+                  >
+                    {ITEM_TYPES.map((t) => (
+                      <option key={t.value} value={t.value}>
+                        {t.plural}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
 
               <div>
@@ -978,12 +1032,13 @@ export function ImportSheetsView({
               <table className="w-full text-left border-collapse">
                 <thead>
                   <tr className="border-b border-[#E5E7EB] bg-[#F9FAFB] text-xs font-medium text-[#4B5563]">
+                    <th className="py-2.5 px-4">Item</th>
                     <th className="py-2.5 px-4">Type</th>
                     <th className="py-2.5 px-4">Variety</th>
                     <th className="py-2.5 px-4">Color</th>
                     <th className="py-2.5 px-4">Vendor</th>
                     <th className="py-2.5 px-4">Pack</th>
-                    <th className="py-2.5 px-4 text-right">Seeds</th>
+                    <th className="py-2.5 px-4 text-right">Units</th>
                     <th className="py-2.5 px-4 text-right">Qty</th>
                     <th className="py-2.5 px-4 text-right">Price</th>
                     <th className="py-2.5 px-4 text-right">Shipping</th>
@@ -993,6 +1048,9 @@ export function ImportSheetsView({
                 <tbody className="divide-y divide-[#E5E7EB] text-sm">
                   {parsedPreview.validRows.slice(0, 40).map((r, i) => (
                     <tr key={i} className="hover:bg-[#F9FAFB]">
+                      <td className="py-2.5 px-4 text-xs text-[#6B7280]">
+                        {getItemTypeMeta(r.itemType).label}
+                      </td>
                       <td className="py-2.5 px-4 text-[#374151]">{r.cropType || '—'}</td>
                       <td className="py-2.5 px-4 font-medium text-[#111827]">{r.varietyName}</td>
                       <td className="py-2.5 px-4 text-[#4B5563]">{r.color || '—'}</td>
@@ -1074,16 +1132,21 @@ export function ImportSheetsView({
                     <span className="sr-only">Include</span>
                   </th>
                   <th className="py-2.5 px-4">Tab</th>
+                  <th className="py-2.5 px-4">Item Type</th>
                   {vendorMode === 'tab' && <th className="py-2.5 px-4">Vendor Name</th>}
                   <th className="py-2.5 px-4 text-right">Ready</th>
-                  <th className="py-2.5 px-4 text-right">Duplicates Skipped</th>
+                  <th className="py-2.5 px-4 text-right">Duplicates</th>
                   <th className="py-2.5 px-4 text-right">Incomplete</th>
                   <th className="py-2.5 px-4">Status</th>
+                  <th className="py-2.5 px-4 text-right">Columns</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#E5E7EB] text-sm">
                 {scannedPreviews.map(({ tab, parsed }) => {
                   const canSelect = parsed.validRows.length > 0;
+                  const isExpanded = expandedScanTabId === tab.sheetId;
+                  const tabHeaders = tab.rawRows[tab.headerRowIdx] || [];
+                  const colCount = vendorMode === 'tab' ? 8 : 7;
                   let statusText = 'Ready to import';
                   let statusClass = 'text-[#16A34A]';
                   if (parsed.missingRequired.length > 0) {
@@ -1101,67 +1164,190 @@ export function ImportSheetsView({
                   }
 
                   return (
-                    <tr key={tab.sheetId} className="hover:bg-[#F9FAFB]">
-                      <td className="py-2.5 px-4">
-                        <input
-                          type="checkbox"
-                          checked={tab.selected && canSelect}
-                          disabled={!canSelect}
-                          aria-label={`Include tab ${tab.title}`}
-                          onChange={(e) => {
-                            const checked = e.target.checked;
-                            setScannedTabs((prev) =>
-                              prev
-                                ? prev.map((item) =>
-                                    item.sheetId === tab.sheetId
-                                      ? { ...item, selected: checked }
-                                      : item
-                                  )
-                                : prev
-                            );
-                          }}
-                          className="w-4 h-4 accent-[#1B4332] disabled:opacity-40"
-                        />
-                      </td>
-                      <td className="py-2.5 px-4">
-                        <div className="font-medium text-[#111827]">{tab.title}</div>
-                        <div className="text-xs text-[#6B7280] font-mono tabular-nums">
-                          Header row {tab.headerRowIdx + 1} · {tab.rowCount} rows
-                        </div>
-                      </td>
-                      {vendorMode === 'tab' && (
+                    <Fragment key={tab.sheetId}>
+                      <tr className="hover:bg-[#F9FAFB]">
                         <td className="py-2.5 px-4">
                           <input
-                            type="text"
-                            maxLength={120}
-                            value={tab.vendorName}
+                            type="checkbox"
+                            checked={tab.selected && canSelect}
+                            disabled={!canSelect}
+                            aria-label={`Include tab ${tab.title}`}
                             onChange={(e) => {
-                              const nextName = e.target.value;
+                              const checked = e.target.checked;
                               setScannedTabs((prev) =>
                                 prev
                                   ? prev.map((item) =>
                                       item.sheetId === tab.sheetId
-                                        ? { ...item, vendorName: nextName }
+                                        ? { ...item, selected: checked }
                                         : item
                                     )
                                   : prev
                               );
                             }}
-                            className="w-full min-w-[160px] h-8 px-2.5 text-sm bg-white border border-[#D1D5DB] rounded text-[#111827]"
+                            className="w-4 h-4 accent-[#1B4332] disabled:opacity-40"
                           />
                         </td>
+                        <td className="py-2.5 px-4">
+                          <div className="font-medium text-[#111827]">{tab.title}</div>
+                          <div className="text-xs text-[#6B7280] font-mono tabular-nums">
+                            Header row {tab.headerRowIdx + 1} · {tab.rowCount} rows
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-4">
+                          <select
+                            aria-label={`Item type for ${tab.title}`}
+                            value={tab.itemType}
+                            onChange={(e) => {
+                              const nextType = e.target.value as ItemType;
+                              setScannedTabs((prev) =>
+                                prev
+                                  ? prev.map((item) =>
+                                      item.sheetId === tab.sheetId
+                                        ? { ...item, itemType: nextType }
+                                        : item
+                                    )
+                                  : prev
+                              );
+                            }}
+                            className="h-8 px-2 text-xs bg-white border border-[#D1D5DB] rounded text-[#111827]"
+                          >
+                            {ITEM_TYPES.map((t) => (
+                              <option key={t.value} value={t.value}>
+                                {t.plural}
+                              </option>
+                            ))}
+                          </select>
+                        </td>
+                        {vendorMode === 'tab' && (
+                          <td className="py-2.5 px-4">
+                            <input
+                              type="text"
+                              maxLength={120}
+                              value={tab.vendorName}
+                              onChange={(e) => {
+                                const nextName = e.target.value;
+                                setScannedTabs((prev) =>
+                                  prev
+                                    ? prev.map((item) =>
+                                        item.sheetId === tab.sheetId
+                                          ? { ...item, vendorName: nextName }
+                                          : item
+                                      )
+                                    : prev
+                                );
+                              }}
+                              className="w-full min-w-[150px] h-8 px-2.5 text-sm bg-white border border-[#D1D5DB] rounded text-[#111827]"
+                            />
+                          </td>
+                        )}
+                        <td className="py-2.5 px-4 text-right font-mono tabular-nums font-medium text-[#111827]">
+                          {parsed.validRows.length}
+                        </td>
+                        <td className="py-2.5 px-4 text-right font-mono tabular-nums text-[#6B7280]">
+                          {parsed.duplicateCount}
+                        </td>
+                        <td className="py-2.5 px-4 text-right font-mono tabular-nums text-[#6B7280]">
+                          {parsed.skippedCount}
+                        </td>
+                        <td className={`py-2.5 px-4 text-xs ${statusClass}`}>{statusText}</td>
+                        <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                          {tab.rawRows.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedScanTabId(isExpanded ? null : tab.sheetId)
+                              }
+                              className="inline-flex items-center gap-1 text-xs font-medium text-[#1B4332] hover:underline cursor-pointer"
+                            >
+                              <SlidersHorizontal className="w-3.5 h-3.5" />
+                              {isExpanded ? 'Hide' : 'Map'}
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+
+                      {isExpanded && (
+                        <tr className="bg-[#F9FAFB]">
+                          <td colSpan={colCount} className="px-6 py-4 space-y-3">
+                            <div className="flex flex-wrap items-center justify-between gap-3">
+                              <span className="text-xs font-semibold text-[#111827]">
+                                Column mapping for “{tab.title}”
+                              </span>
+                              <label className="inline-flex items-center gap-2 text-xs text-[#4B5563]">
+                                Header row
+                                <select
+                                  value={tab.headerRowIdx}
+                                  onChange={(e) => {
+                                    const nextIdx = Number.parseInt(e.target.value, 10);
+                                    const guessed = guessColumnMapping(tab.rawRows[nextIdx] || []);
+                                    setScannedTabs((prev) =>
+                                      prev
+                                        ? prev.map((item) =>
+                                            item.sheetId === tab.sheetId
+                                              ? {
+                                                  ...item,
+                                                  headerRowIdx: nextIdx,
+                                                  mapping: guessed,
+                                                }
+                                              : item
+                                          )
+                                        : prev
+                                    );
+                                  }}
+                                  className="h-7 px-2 text-xs font-mono bg-white border border-[#D1D5DB] rounded"
+                                >
+                                  {tab.rawRows.slice(0, 8).map((_, idx) => (
+                                    <option key={idx} value={idx}>
+                                      Row {idx + 1}
+                                    </option>
+                                  ))}
+                                </select>
+                              </label>
+                            </div>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                              {FIELD_META.filter(
+                                ({ field }) => !(field === 'vendor' && vendorMode === 'tab')
+                              ).map(({ field, label, hint }) => (
+                                <div key={field}>
+                                  <label className="block text-[11px] font-medium text-[#4B5563] mb-1">
+                                    {label}
+                                  </label>
+                                  <select
+                                    value={
+                                      tab.mapping[field] === undefined
+                                        ? ''
+                                        : String(tab.mapping[field])
+                                    }
+                                    onChange={(e) => {
+                                      const val = e.target.value;
+                                      setScannedTabs((prev) =>
+                                        prev
+                                          ? prev.map((item) => {
+                                              if (item.sheetId !== tab.sheetId) return item;
+                                              const nextMap = { ...item.mapping };
+                                              if (val === '') delete nextMap[field];
+                                              else nextMap[field] = Number.parseInt(val, 10);
+                                              return { ...item, mapping: nextMap };
+                                            })
+                                          : prev
+                                      );
+                                    }}
+                                    className="w-full h-8 px-2 text-xs bg-white border border-[#D1D5DB] rounded text-[#111827]"
+                                  >
+                                    <option value="">Not mapped ({hint})</option>
+                                    {tabHeaders.map((h, i) => (
+                                      <option key={i} value={i}>
+                                        {h || `Column ${i + 1}`}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </div>
+                              ))}
+                            </div>
+                          </td>
+                        </tr>
                       )}
-                      <td className="py-2.5 px-4 text-right font-mono tabular-nums font-medium text-[#111827]">
-                        {parsed.validRows.length}
-                      </td>
-                      <td className="py-2.5 px-4 text-right font-mono tabular-nums text-[#6B7280]">
-                        {parsed.duplicateCount}
-                      </td>
-                      <td className="py-2.5 px-4 text-right font-mono tabular-nums text-[#6B7280]">
-                        {parsed.skippedCount}
-                      </td>
-                      <td className={`py-2.5 px-4 text-xs ${statusClass}`}>{statusText}</td>
-                    </tr>
+                    </Fragment>
                   );
                 })}
               </tbody>

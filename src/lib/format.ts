@@ -158,7 +158,61 @@ export function formatVarietyLabel(v: { cropType?: string; name: string; color?:
   return parts.join(' · ') || 'Unnamed Variety';
 }
 
-export function varietyDedupeKey(cropType: string | undefined, name: string, color: string | undefined): string {
-  return `${(cropType || '').trim().toLowerCase()}|${(name || '').trim().toLowerCase()}|${(color || '').trim().toLowerCase()}`;
+export const ITEM_TYPES: {
+  value: 'seed' | 'plug' | 'bulb' | 'corm' | 'tuber' | 'root' | 'plant';
+  label: string;
+  plural: string;
+  unit: string;
+  unitPlural: string;
+  isSeed: boolean;
+}[] = [
+  { value: 'seed', label: 'Seed', plural: 'Seeds', unit: 'seed', unitPlural: 'seeds', isSeed: true },
+  { value: 'plug', label: 'Plug', plural: 'Plugs', unit: 'plug', unitPlural: 'plugs', isSeed: false },
+  { value: 'bulb', label: 'Bulb', plural: 'Bulbs', unit: 'bulb', unitPlural: 'bulbs', isSeed: false },
+  { value: 'corm', label: 'Corm', plural: 'Corms', unit: 'corm', unitPlural: 'corms', isSeed: false },
+  { value: 'tuber', label: 'Tuber', plural: 'Tubers', unit: 'tuber', unitPlural: 'tubers', isSeed: false },
+  { value: 'root', label: 'Bare Root', plural: 'Bare Roots', unit: 'root', unitPlural: 'roots', isSeed: false },
+  { value: 'plant', label: 'Plant', plural: 'Plants', unit: 'plant', unitPlural: 'plants', isSeed: false },
+];
+
+export type ItemTypeValue = (typeof ITEM_TYPES)[number]['value'];
+
+export function getItemType(v: { itemType?: string } | undefined | null): ItemTypeValue {
+  const raw = (v?.itemType || '').trim().toLowerCase();
+  const match = ITEM_TYPES.find((t) => t.value === raw);
+  return match ? match.value : 'seed';
 }
 
+export function getItemTypeMeta(itemType: string | undefined | null) {
+  const raw = (itemType || '').trim().toLowerCase();
+  return ITEM_TYPES.find((t) => t.value === raw) || ITEM_TYPES[0];
+}
+
+export function isSeedItem(v: { itemType?: string } | undefined | null): boolean {
+  return getItemTypeMeta(getItemType(v)).isSeed;
+}
+
+export function inferItemTypeFromText(text: string): ItemTypeValue | null {
+  const clean = (text || '').trim().toLowerCase();
+  if (!clean) return null;
+  if (/\bplugs?\b|\bliners?\b/.test(clean)) return 'plug';
+  if (/\bbulbs?\b/.test(clean)) return 'bulb';
+  if (/\bcorms?\b/.test(clean)) return 'corm';
+  if (/\btubers?\b/.test(clean)) return 'tuber';
+  if (/\bbare\s*roots?\b|\brhizomes?\b|\bcrowns?\b|\broots?\b/.test(clean)) return 'root';
+  if (/\bstarts?\b|\bseedlings?\b|\bplants?\b|\bpotted\b/.test(clean)) return 'plant';
+  if (/\bseeds?\b/.test(clean)) return 'seed';
+  return null;
+}
+
+export function varietyDedupeKey(
+  cropType: string | undefined,
+  name: string,
+  color: string | undefined,
+  itemType?: string | undefined
+): string {
+  const normalizedType = getItemType({ itemType });
+  const base = `${(cropType || '').trim().toLowerCase()}|${(name || '').trim().toLowerCase()}|${(color || '').trim().toLowerCase()}`;
+  // Keep seed keys identical to pre-itemType records so existing seed imports never duplicate.
+  return normalizedType === 'seed' ? base : `${base}|${normalizedType}`;
+}

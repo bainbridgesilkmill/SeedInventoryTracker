@@ -87,6 +87,7 @@
         "name": { "type": "string", "minLength": 1, "maxLength": 160 },
         "cropType": { "type": "string", "maxLength": 80 },
         "color": { "type": "string", "maxLength": 80 },
+        "itemType": { "type": "string", "enum": ["seed", "plug", "bulb", "corm", "tuber", "root", "plant"] },
         "category": { "type": "string", "minLength": 1, "maxLength": 80 },
         "defaultGermPct": { "type": "number" },
         "typicalDaysToSprout": { "type": "number" },

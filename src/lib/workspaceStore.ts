@@ -15,6 +15,7 @@ import {
 } from 'firebase/firestore';
 import {
   GrowthLog,
+  ItemType,
   LIMITS,
   MemberRole,
   OrderStatus,
@@ -37,6 +38,8 @@ import {
   computeLotStatus,
   createDocId,
   formatVarietyLabel,
+  getItemType,
+  getItemTypeMeta,
   todayIsoDate,
   varietyDedupeKey,
 } from './format';
@@ -394,6 +397,7 @@ export async function saveVariety(
     cropType?: string;
     name: string;
     color?: string;
+    itemType?: ItemType;
     category: string;
     defaultGermPct: number;
     typicalDaysToSprout: number;
@@ -410,6 +414,7 @@ export async function saveVariety(
   const path = `workspaces/${workspaceId}/varieties/${id}`;
   const cropType = clampString(input.cropType || '', LIMITS.cropType);
   const color = clampString(input.color || '', LIMITS.color);
+  const itemType = getItemType({ itemType: input.itemType });
   try {
     if (isUpdate) {
       const payload = isOwner
@@ -417,6 +422,7 @@ export async function saveVariety(
             cropType,
             name: clampString(input.name, LIMITS.varietyName) || 'Unnamed Variety',
             color,
+            itemType,
             category: clampString(input.category, LIMITS.category) || 'Other',
             defaultGermPct: clamp(Math.round(input.defaultGermPct), 1, 100),
             typicalDaysToSprout: clamp(Math.round(input.typicalDaysToSprout), 0, 365),
@@ -438,6 +444,7 @@ export async function saveVariety(
         cropType,
         name: clampString(input.name, LIMITS.varietyName) || 'Unnamed Variety',
         color,
+        itemType,
         category: clampString(input.category, LIMITS.category) || 'Other',
         defaultGermPct: clamp(Math.round(input.defaultGermPct), 1, 100),
         typicalDaysToSprout: clamp(Math.round(input.typicalDaysToSprout), 0, 365),
@@ -960,6 +967,7 @@ export interface SheetImportRow {
   cropType: string;
   varietyName: string;
   color: string;
+  itemType: ItemType;
   category: string;
   vendorName: string;
   packLabel: string;
@@ -987,7 +995,7 @@ export async function commitSheetImport(params: {
   const { workspaceId, uid, existingVendors, existingVarieties, rows, sourceName, createInventoryLots } = params;
   const vendorByName = new Map(existingVendors.map((v) => [v.name.trim().toLowerCase(), v.id]));
   const varietyByKey = new Map(
-    existingVarieties.map((v) => [varietyDedupeKey(v.cropType, v.name, v.color), v.id])
+    existingVarieties.map((v) => [varietyDedupeKey(v.cropType, v.name, v.color, v.itemType), v.id])
   );
 
   const ops: Array<{ ref: ReturnType<typeof doc>; data: Record<string, unknown> }> = [];
@@ -1027,7 +1035,9 @@ export async function commitSheetImport(params: {
       });
     }
 
-    const varKey = varietyDedupeKey(row.cropType, row.varietyName, row.color);
+    const itemType = getItemType({ itemType: row.itemType });
+    const itemMeta = getItemTypeMeta(itemType);
+    const varKey = varietyDedupeKey(row.cropType, row.varietyName, row.color, itemType);
     let varietyId = varietyByKey.get(varKey);
     if (!varietyId) {
       varietyId = createDocId('var');
@@ -1039,13 +1049,18 @@ export async function commitSheetImport(params: {
           cropType: clampString(row.cropType, LIMITS.cropType),
           name: clampString(row.varietyName, LIMITS.varietyName) || 'Unnamed Variety',
           color: clampString(row.color, LIMITS.color),
+          itemType,
           category: clampString(row.category || 'Cut Flower — Annual', LIMITS.category),
-          defaultGermPct: row.germPct !== null ? clamp(Math.round(row.germPct), 1, 100) : 80,
+          defaultGermPct: itemMeta.isSeed
+            ? row.germPct !== null
+              ? clamp(Math.round(row.germPct), 1, 100)
+              : 80
+            : 100,
           typicalDaysToSprout: row.daysToSprout !== null ? clamp(Math.round(row.daysToSprout), 0, 365) : 0,
           typicalDaysToBloom: row.daysToBloom !== null ? clamp(Math.round(row.daysToBloom), 0, 730) : 0,
-          viabilityYears: 3,
+          viabilityYears: itemMeta.isSeed ? 3 : 1,
           targetPlants: 0,
-          safetyBufferPct: 15,
+          safetyBufferPct: itemMeta.isSeed ? 15 : 10,
           notes: clampString(row.notes, LIMITS.notes),
           createdBy: uid,
           createdAt: serverTimestamp(),
@@ -1054,6 +1069,9 @@ export async function commitSheetImport(params: {
       });
     }
 
+    const defaultPackText = `${row.seedsPerPack} ${
+      row.seedsPerPack === 1 ? itemMeta.unit : itemMeta.unitPlural
+    }`;
     const quoteId = createDocId('qte');
     quotesAdded++;
     ops.push({
@@ -1061,7 +1079,7 @@ export async function commitSheetImport(params: {
       data: {
         varietyId,
         vendorId,
-        packLabel: clampString(row.packLabel || `${row.seedsPerPack} seeds`, LIMITS.packLabel),
+        packLabel: clampString(row.packLabel || defaultPackText, LIMITS.packLabel),
         seedsPerPack: clamp(Math.round(row.seedsPerPack), 1, 10000000),
         priceCents: clamp(Math.round(row.priceCents), 0, 10000000),
         seasonYear: clamp(Math.round(row.seasonYear), 2000, 2100),

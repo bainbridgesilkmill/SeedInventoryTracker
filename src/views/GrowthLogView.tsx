@@ -249,8 +249,8 @@ export function GrowthLogView({
               <tr className="border-b border-[#E5E7EB] bg-[#F9FAFB] text-xs font-medium text-[#4B5563]">
                 <th className="py-2.5 px-4">Date Sown</th>
                 <th className="py-2.5 px-4">Variety / Tray</th>
-                <th className="py-2.5 px-4 text-right">Sown</th>
-                <th className="py-2.5 px-4 text-right">Sprouted</th>
+                <th className="py-2.5 px-4 text-right">Planted</th>
+                <th className="py-2.5 px-4 text-right">Emerged</th>
                 <th className="py-2.5 px-4 text-right">Germ %</th>
                 <th className="py-2.5 px-4 text-right">Days to Sprout</th>
                 <th className="py-2.5 px-4 text-right">Days to Bloom</th>
@@ -390,7 +390,9 @@ export function GrowthLogView({
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-[#374151] mb-1">Seeds sown</label>
+                <label className="block text-xs font-medium text-[#374151] mb-1">
+                  Qty sown / planted
+                </label>
                 <input
                   type="number"
                   min={1}
@@ -402,7 +404,7 @@ export function GrowthLogView({
               </div>
               <div>
                 <label className="block text-xs font-medium text-[#374151] mb-1">
-                  Seeds sprouted ({liveGermPct}% germ)
+                  Sprouted / emerged ({liveGermPct}%)
                 </label>
                 <input
                   type="number"
